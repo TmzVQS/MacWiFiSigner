@@ -39,6 +39,7 @@ enum Builder {
         let path = (item.path as NSString).expandingTildeInPath
         guard FileManager.default.fileExists(atPath: path) else { throw Failure.missing(path) }
         guard let scheme = item.scheme, !scheme.isEmpty else { throw Failure.build("Aucun schéma choisi.") }
+        if item.gitPull { pull(projectPath: path, log: log) }
         let derived = Store.buildsURL.appendingPathComponent(item.id.uuidString, isDirectory: true)
         let products = derived.appendingPathComponent("Build/Products/\(item.configuration)-iphoneos", isDirectory: true)
         try? FileManager.default.removeItem(at: products)
@@ -61,6 +62,16 @@ enum Builder {
         guard let app = firstApp(in: products) else { throw Failure.noProduct }
         guard let profile = Profile.of(app: app) else { throw Failure.noProfile }
         return Product(app: app, profile: profile)
+    }
+
+    /// Met le dépôt git du projet à jour (sans jamais écraser de modification locale).
+    static func pull(projectPath: String, log: Log) {
+        let dir = URL(fileURLWithPath: projectPath).deletingLastPathComponent().path
+        let root = Shell.run("/usr/bin/git", ["-C", dir, "rev-parse", "--show-toplevel"], timeout: 30)
+        guard root.ok else { log("Pas un dépôt git : compilation du code tel quel."); return }
+        let top = root.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let r = Shell.run("/usr/bin/git", ["-C", top, "pull", "--ff-only", "--quiet"], timeout: 300)
+        log(r.ok ? "Code à jour (git pull)." : "git pull impossible, compilation du code actuel : \(r.tail(2))")
     }
 
     /// Schémas d'un projet ou d'un espace de travail.
@@ -205,6 +216,9 @@ enum Builder {
         }
         if l.contains("not available") && l.contains("bundle identifier") || l.contains("cannot be registered") {
             hints.append("➜ Cet identifiant de bundle est pris par un autre développeur : donne-lui un identifiant à toi (ex. com.tonnom.appli).")
+        }
+        if l.contains("requires a development team") {
+            hints.append("➜ Choisis ton équipe dans « Modifier » (elle apparaît après une première signature : ouvre le projet une fois dans Xcode, onglet Signing & Capabilities, et choisis ton équipe « Personal Team »).")
         }
         if l.contains("developer mode") {
             hints.append("➜ Active le mode développeur sur l'iPhone (Réglages › Confidentialité et sécurité).")

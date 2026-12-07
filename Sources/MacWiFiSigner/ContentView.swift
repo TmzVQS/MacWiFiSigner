@@ -183,6 +183,7 @@ private struct AppEditor: View {
                         Text("Release").tag("Release")
                         Text("Debug").tag("Debug")
                     }
+                    Toggle("Récupérer le code à jour avant de compiler (git pull)", isOn: $app.gitPull)
                 }
                 Picker("Équipe", selection: Binding(get: { app.teamID ?? "" }, set: { app.teamID = $0.isEmpty ? nil : $0 })) {
                     if app.kind == .project { Text("Celle du projet").tag("") }

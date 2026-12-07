@@ -2,6 +2,21 @@ import Foundation
 
 /// Une appli à garder signée sur l'iPhone.
 struct SignedApp: Codable, Identifiable, Hashable {
+    enum CodingKeys: String, CodingKey { case id, name, kind, path, scheme, configuration, teamID, bundleIDOverride, enabled, gitPull, devices }
+    init(name: String, kind: Kind, path: String) { self.name = name; self.kind = kind; self.path = path }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id); name = try c.decode(String.self, forKey: .name)
+        kind = try c.decode(Kind.self, forKey: .kind); path = try c.decode(String.self, forKey: .path)
+        scheme = try c.decodeIfPresent(String.self, forKey: .scheme)
+        configuration = try c.decodeIfPresent(String.self, forKey: .configuration) ?? "Release"
+        teamID = try c.decodeIfPresent(String.self, forKey: .teamID)
+        bundleIDOverride = try c.decodeIfPresent(String.self, forKey: .bundleIDOverride)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        gitPull = try c.decodeIfPresent(Bool.self, forKey: .gitPull) ?? false
+        devices = try c.decodeIfPresent([String].self, forKey: .devices) ?? []
+    }
+
     enum Kind: String, Codable { case project, ipa }
 
     var id = UUID()
@@ -17,6 +32,8 @@ struct SignedApp: Codable, Identifiable, Hashable {
     /// Identifiant de bundle imposé (.ipa : un compte gratuit ne peut pas reprendre celui d'un autre développeur).
     var bundleIDOverride: String?
     var enabled = true
+    /// Récupérer le code à jour (git pull) avant de compiler : les nouvelles versions arrivent toutes seules.
+    var gitPull = false
     /// Appareils visés (identifiants matériels) ; vide = tous les iPhone et iPad jumelés.
     var devices: [String] = []
 }

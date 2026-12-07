@@ -66,6 +66,8 @@ struct State: Codable {
     var records: [InstallRecord] = []
     var lastRun: Date?
     var lastResult: String?
+    /// Version du code (commit) installée, par appli suivie avec « git pull ».
+    var builtCommits: [String: String]?
 
     func record(app: UUID, device: String) -> InstallRecord? {
         records.first { $0.appID == app && $0.deviceUDID == device }

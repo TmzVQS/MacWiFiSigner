@@ -20,6 +20,7 @@ reconstruite, signée de nouveau et réinstallée. Les données de l'appli sur l
 | 🔨 **Projets Xcode** | Ajoute le `.xcodeproj` ou `.xcworkspace` de ton appli, choisis le schéma : c'est Xcode qui compile et renouvelle le profil (`-allowProvisioningUpdates`). |
 | 📦 **Fichiers .ipa** | Re-signe un `.ipa` avec ton compte (un petit projet « coquille » fait créer le profil par Xcode). Identifiant de bundle modifiable, extensions retirées. |
 | 📶 **Par le Wi-Fi** | Installation avec `devicectl`, sans câble (après un premier jumelage par câble). Option « seulement par le Wi-Fi ». |
+| 🆕 **Mises à jour** | Avec « git pull », chaque nouvelle version du code publiée sur GitHub est installée dans la demi-heure, sans attendre le renouvellement. |
 | ⏰ **Automatique** | Un agent launchd vérifie toutes les 30 min et à l'ouverture de session. Réglable : re-signer quand il reste moins de 6 h à 6 jours (24 h par défaut). |
 | 📱 **Plusieurs appareils, plusieurs Mac** | Tous tes iPhone et iPad, ou ceux que tu choisis par appli. Installe-la sur chaque Mac (Mac mini, MacBook…) : celui qui est allumé et sur le Wi-Fi s'en charge. |
 | 🔔 **Notifications** | Quand une appli est signée de nouveau, ou en cas de problème (avec l'explication en clair). |

@@ -35,8 +35,22 @@ enum Signer {
 
         for app in config.apps where app.enabled || force.contains(app.id) {
             let wanted = devices.filter { app.devices.isEmpty || app.devices.contains($0.udid) }
+            // Nouvelle version du code sur GitHub : installée tout de suite, sans attendre le renouvellement
+            var update = false
+            var head: String?
+            if app.gitPull && app.kind == .project, let h = Builder.remoteHead(projectPath: app.path) {
+                head = h
+                if let built = state.builtCommits?[app.id.uuidString] {
+                    update = built != h
+                } else {
+                    // Première fois : la version installée est considérée à jour
+                    state.builtCommits = (state.builtCommits ?? [:]).merging([app.id.uuidString: h]) { _, n in n }
+                    Store.saveState(state)
+                }
+            }
+            if update { say("Nouvelle version de \(app.name) disponible.") }
             let due = wanted.filter { d in
-                force.contains(app.id) ||
+                force.contains(app.id) || update ||
                     Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), renewBefore: renewBefore) != nil
             }
             guard !due.isEmpty else { continue }
@@ -66,6 +80,7 @@ enum Signer {
                 if r.ok {
                     state.upsert(InstallRecord(appID: app.id, deviceUDID: d.udid, deviceName: d.name, installedAt: Date(),
                                                expiresAt: product.profile.expiration, bundleID: product.profile.bundleID))
+                    if let head { state.builtCommits = (state.builtCommits ?? [:]).merging([app.id.uuidString: head]) { _, n in n } }
                     Store.saveState(state)
                     say("✓ \(app.name) installée sur \(d.name), valable jusqu'au \(Format.date(product.profile.expiration)).")
                     outcome.signed.append("\(app.name) (\(d.name))")

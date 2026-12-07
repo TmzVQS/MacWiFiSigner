@@ -74,6 +74,17 @@ enum Builder {
         log(r.ok ? "Code à jour (git pull)." : "git pull impossible, compilation du code actuel : \(r.tail(2))")
     }
 
+    /// Dernière version publiée du code (commit de la branche suivie, après `git fetch`), nil si pas un dépôt git.
+    static func remoteHead(projectPath: String) -> String? {
+        let dir = URL(fileURLWithPath: (projectPath as NSString).expandingTildeInPath).deletingLastPathComponent().path
+        let root = Shell.run("/usr/bin/git", ["-C", dir, "rev-parse", "--show-toplevel"], timeout: 30)
+        guard root.ok else { return nil }
+        let top = root.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Shell.run("/usr/bin/git", ["-C", top, "fetch", "--quiet"], timeout: 120).ok else { return nil }
+        let r = Shell.run("/usr/bin/git", ["-C", top, "rev-parse", "@{u}"], timeout: 30)
+        return r.ok ? r.output.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+
     /// Schémas d'un projet ou d'un espace de travail.
     static func schemes(of path: String) -> [String] {
         let p = (path as NSString).expandingTildeInPath

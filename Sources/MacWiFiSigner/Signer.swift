@@ -1,0 +1,117 @@
+import Foundation
+import UserNotifications
+
+/// La vérification complète : appelée par l'agent launchd (`--check`) et par le bouton « Signer maintenant ».
+enum Signer {
+
+    struct Outcome {
+        var signed: [String] = []
+        var failed: [String] = []
+        var waiting: [String] = []
+        var summary: String {
+            var parts: [String] = []
+            if !signed.isEmpty { parts.append("signée(s) : " + signed.joined(separator: ", ")) }
+            if !failed.isEmpty { parts.append("échec : " + failed.joined(separator: ", ")) }
+            if !waiting.isEmpty { parts.append("en attente de l'appareil : " + waiting.joined(separator: ", ")) }
+            return parts.isEmpty ? "Rien à faire : tout est signé." : parts.joined(separator: " · ")
+        }
+    }
+
+    /// `force` : applis à signer même si leur profil est encore valide (bouton « Signer maintenant »).
+    @discardableResult
+    static func check(force: Set<UUID> = [], log: @escaping (String) -> Void = { _ in }) -> Outcome {
+        let say: (String) -> Void = { line in Store.log(line); log(line) }
+        guard let lock = Lock.acquire() else {
+            say("Une signature est déjà en cours.")
+            return Outcome()
+        }
+        defer { lock.release() }
+
+        let config = Store.loadConfig()
+        var state = Store.loadState()
+        var outcome = Outcome()
+        let renewBefore = config.settings.renewHoursBefore * 3600
+        let devices = Devices.list()
+
+        for app in config.apps where app.enabled || force.contains(app.id) {
+            let wanted = devices.filter { app.devices.isEmpty || app.devices.contains($0.udid) }
+            let due = wanted.filter { d in
+                force.contains(app.id) ||
+                    Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), renewBefore: renewBefore) != nil
+            }
+            guard !due.isEmpty else { continue }
+            let ready = due.filter { d in
+                d.paired && d.reachable && d.developerMode != "disabled" && (!config.settings.wifiOnly || d.overWiFi)
+            }
+            for d in due where !ready.contains(d) {
+                let reason = Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), renewBefore: renewBefore)
+                say("\(app.name) → \(d.name) : \(reason?.label ?? "à signer"), mais l'appareil est \(d.status).")
+                outcome.waiting.append("\(app.name) (\(d.name))")
+            }
+            guard let first = ready.first else { continue }
+
+            say("▸ \(app.name) : signature pour \(ready.map(\.name).joined(separator: ", "))…")
+            let product: Builder.Product
+            do {
+                product = try Builder.build(app, for: first, log: { say("  \($0)") })
+            } catch {
+                say("✗ \(app.name) : \(error.localizedDescription)")
+                outcome.failed.append(app.name)
+                notify("\(app.name) n'a pas pu être signée", error.localizedDescription, config)
+                continue
+            }
+            for d in ready {
+                say("  Installation sur \(d.name)…")
+                let r = Devices.install(product.app, on: d)
+                if r.ok {
+                    state.upsert(InstallRecord(appID: app.id, deviceUDID: d.udid, deviceName: d.name, installedAt: Date(),
+                                               expiresAt: product.profile.expiration, bundleID: product.profile.bundleID))
+                    Store.saveState(state)
+                    say("✓ \(app.name) installée sur \(d.name), valable jusqu'au \(Format.date(product.profile.expiration)).")
+                    outcome.signed.append("\(app.name) (\(d.name))")
+                } else {
+                    say("✗ Installation de \(app.name) sur \(d.name) : \(Builder.explain(r.tail(6)))")
+                    outcome.failed.append("\(app.name) (\(d.name))")
+                    notify("\(app.name) n'a pas pu être installée", "Sur \(d.name). Détails dans le journal de Mac Wi-Fi Signer.", config)
+                }
+            }
+        }
+
+        state.lastRun = Date()
+        state.lastResult = outcome.summary
+        Store.saveState(state)
+        if !outcome.signed.isEmpty {
+            notify("Applis signées de nouveau", outcome.signed.joined(separator: ", "), config)
+        }
+        return outcome
+    }
+
+    static func notify(_ title: String, _ body: String, _ config: Config) {
+        guard config.settings.notifications, Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        let done = DispatchSemaphore(value: 0)
+        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { done.signal(); return }
+            let c = UNMutableNotificationContent()
+            c.title = title
+            c.body = String(body.prefix(240))
+            center.add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil)) { _ in done.signal() }
+        }
+        _ = done.wait(timeout: .now() + 10)
+    }
+}
+
+/// Verrou de fichier : l'agent et l'appli ne signent jamais en même temps.
+final class Lock {
+    private let fd: Int32
+    private init(fd: Int32) { self.fd = fd }
+
+    static func acquire() -> Lock? {
+        let fd = open(Store.lockURL.path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return nil }
+        if flock(fd, LOCK_EX | LOCK_NB) != 0 { close(fd); return nil }
+        return Lock(fd: fd)
+    }
+
+    func release() { flock(fd, LOCK_UN); close(fd) }
+}

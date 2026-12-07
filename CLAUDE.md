@@ -1,0 +1,26 @@
+# Règles pour ce dépôt
+
+## Identité git : ne jamais exposer d'adresse e-mail personnelle
+
+Ce dépôt est public. Tous les commits doivent utiliser l'identité GitHub « noreply » :
+
+```sh
+git config user.name  "TmzVQS"
+git config user.email "309474935+TmzVQS@users.noreply.github.com"
+```
+
+- Vérifier `git config user.email` avant de committer.
+- Avant chaque `git push`, vérifier que `git log --format='%ae %ce'` ne montre que l'adresse noreply.
+
+## L'appli
+
+- SwiftPM, macOS 14+, SwiftUI. `./build.sh` → `dist/Mac Wi-Fi Signer.app` ; `./install.sh` l'installe ;
+  `./release.sh X.Y.Z [notes.md]` publie (signée avec le certificat « TmzVQS Local Signing », comme les autres
+  applis Mac de TmzVQS ; `SelfUpdate.swift` est le même fichier que dans MacSleep, Biblifilm…).
+- Le binaire a deux modes : l'interface, et `--check` (une vérification sans fenêtre, lancée par l'agent
+  launchd `~/Library/LaunchAgents/io.github.tmzvqs.macwifisigner.plist`, toutes les 30 min).
+- Tout passe par les outils d'Apple : `xcodebuild -allowProvisioningUpdates` (profil renouvelé par Xcode
+  avec le compte connecté dans Xcode), `xcrun devicectl` (appareils, installation par le Wi-Fi),
+  `codesign`/`security` pour les .ipa. Aucun identifiant Apple n'est demandé ni stocké par l'appli.
+- Données : `~/Library/Application Support/Mac Wi-Fi Signer/` (config.json, state.json, journal.txt, builds/).
+- Tests : `Tests/run-unit.sh`.

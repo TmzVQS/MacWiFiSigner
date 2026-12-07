@@ -25,8 +25,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key>           <string>Mac Wi-Fi Signer</string>
     <key>CFBundleExecutable</key>            <string>MacWiFiSigner</string>
     <key>CFBundleIdentifier</key>            <string>io.github.tmzvqs.macwifisigner</string>
-    <key>CFBundleVersion</key>               <string>1.0.1</string>
-    <key>CFBundleShortVersionString</key>    <string>1.0.1</string>
+    <key>CFBundleVersion</key>               <string>1.0.2</string>
+    <key>CFBundleShortVersionString</key>    <string>1.0.2</string>
     <key>CFBundlePackageType</key>           <string>APPL</string>
     <key>CFBundleIconFile</key>              <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>        <string>14.0</string>

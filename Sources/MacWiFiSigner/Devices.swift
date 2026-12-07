@@ -53,6 +53,8 @@ enum Devices {
             let platform = (hw["platform"] as? String ?? "").lowercased()
             // Seulement les iPhone et iPad (pas les Apple Watch, Apple TV, Vision Pro…)
             guard platform == "ios" || platform == "ipados" else { return nil }
+            // Les simulateurs de Xcode ne sont pas de vrais iPhone
+            guard (hw["reality"] as? String) != "simulated", (cp["transportType"] as? String) != "sameMachine" else { return nil }
             guard let identifier = d["identifier"] as? String else { return nil }
             return Device(
                 identifier: identifier,

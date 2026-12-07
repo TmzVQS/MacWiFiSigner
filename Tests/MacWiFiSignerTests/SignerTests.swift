@@ -44,6 +44,8 @@ final class ParsingTests: XCTestCase {
            "connectionProperties":{"transportType":"localNetwork","tunnelState":"disconnected","pairingState":"paired"}},
           {"identifier":"BBBB","deviceProperties":{"name":"Montre"},"hardwareProperties":{"platform":"watchOS","udid":"w"},
            "connectionProperties":{}},
+          {"identifier":"SIM","deviceProperties":{"name":"iPhone 18 Pro"},"hardwareProperties":{"platform":"iOS","udid":"s","reality":"simulated"},
+           "connectionProperties":{"transportType":"sameMachine","tunnelState":"connected","pairingState":"paired"}},
           {"identifier":"CCCC","deviceProperties":{"name":"Vieil iPad"},"hardwareProperties":{"platform":"iOS","udid":"c"},
            "connectionProperties":{"pairingState":"paired","tunnelState":"unavailable"}}
         ]}}

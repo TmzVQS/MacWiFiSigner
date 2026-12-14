@@ -10,6 +10,8 @@
 
 </div>
 
+<p align="center"><img src="docs/capture.png" width="640" alt="Fenêtre de Mac Wi-Fi Signer"></p>
+
 Avec un **compte Apple gratuit**, une appli que tu installes toi-même sur ton iPhone (depuis Xcode) ne
 fonctionne que **7 jours**. Mac Wi-Fi Signer s'en occupe à ta place, comme AltStore, mais pour **tes**
 applis et avec **ton** Xcode : au 6e jour, dès que l'iPhone est sur le même Wi-Fi que le Mac, l'appli est

@@ -4,6 +4,8 @@ import Foundation
 enum Agent {
     static let label = "io.github.tmzvqs.macwifisigner"
 
+    private static let versionKey = "agent.version"
+
     static var plistURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
@@ -57,6 +59,10 @@ enum Agent {
               let data = try? Data(contentsOf: plistURL),
               let p = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let args = p["ProgramArguments"] as? [String] else { return }
-        if args.first != exe { install() }
+        // macOS lie l'agent chargé à la version exacte qu'il connaît : après une mise à jour, il refuse son premier lancement.
+        let version = SelfUpdate.currentVersion
+        if args.first != exe || UserDefaults.standard.string(forKey: versionKey) != version {
+            if install() == nil { UserDefaults.standard.set(version, forKey: versionKey) }
+        }
     }
 }

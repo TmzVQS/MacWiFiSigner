@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Où est Xcode, et est-il prêt ?
@@ -23,6 +24,21 @@ enum Xcode {
         let link = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link")) ?? ""
         if link.contains(".app/"), FileManager.default.fileExists(atPath: link) { return nil }
         return app?.appendingPathComponent("Contents/Developer").path
+    }
+
+    /// Mac verrouillé : Xcode 27 ne peut pas lire le compte dans le trousseau, le croit abîmé et l'efface
+    /// (« No Accounts », il faut se reconnecter). Ne jamais lancer `-allowProvisioningUpdates` dans ce cas.
+    static var screenLocked: Bool { isLocked(CGSessionCopyCurrentDictionary() as? [String: Any]) }
+
+    /// Sans session ouverte à l'écran (nil), le trousseau n'est pas lisible non plus.
+    static func isLocked(_ session: [String: Any]?) -> Bool {
+        guard let session else { return true }
+        return session["CGSSessionScreenIsLocked"] as? Bool ?? false
+    }
+
+    /// Options qui laissent Xcode parler à Apple avec le compte ; aucune quand le Mac est verrouillé.
+    static func accountOptions(locked: Bool = screenLocked) -> [String] {
+        locked ? [] : ["-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration"]
     }
 
     static func status() -> Status {

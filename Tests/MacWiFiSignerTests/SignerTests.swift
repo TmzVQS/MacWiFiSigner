@@ -163,6 +163,14 @@ final class SetupTests: XCTestCase {
         XCTAssertEqual(Identities.parseXcodeTeams(Data()), [])
     }
 
+    func testLockedMacNeverTouchesAccount() {
+        XCTAssertTrue(Xcode.isLocked(["CGSSessionScreenIsLocked": true]))
+        XCTAssertTrue(Xcode.isLocked(nil))
+        XCTAssertFalse(Xcode.isLocked(["kCGSSessionOnConsoleKey": true]))
+        XCTAssertEqual(Xcode.accountOptions(locked: true), [])
+        XCTAssertTrue(Xcode.accountOptions(locked: false).contains("-allowProvisioningUpdates"))
+    }
+
     func testAccountSignedOut() throws {
         func accounts(_ list: [[String: String]]) throws -> Bool? {
             Identities.parseAccounts(try PropertyListSerialization.data(

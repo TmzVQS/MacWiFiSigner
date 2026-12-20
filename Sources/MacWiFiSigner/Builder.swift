@@ -63,8 +63,7 @@ enum Builder {
                     "-configuration", item.configuration,
                     "-destination", device.map { "id=\($0.udid)" } ?? "generic/platform=iOS",
                     "-derivedDataPath", derived.path,
-                    "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration",
-                    "build"]
+                    "build"] + Xcode.accountOptions()
         if let team = item.teamID, !team.isEmpty {
             args += ["DEVELOPMENT_TEAM=\(team)", "CODE_SIGN_STYLE=Automatic"]
         }
@@ -222,7 +221,7 @@ enum Builder {
                                              "-scheme", "Coquille", "-configuration", "Release",
                                              "-destination", device.map { "id=\($0.udid)" } ?? "generic/platform=iOS",
                                              "-derivedDataPath", derived.path,
-                                             "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration", "build"],
+                                             "build"] + Xcode.accountOptions(),
                            timeout: 1800, log: log)
         guard r.ok else { throw Failure.build(r.tail(15)) }
         guard let app = firstApp(in: derived.appendingPathComponent("Build/Products/Release-iphoneos")) else { throw Failure.noProduct }

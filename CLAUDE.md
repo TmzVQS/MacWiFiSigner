@@ -28,3 +28,4 @@ git config user.email "309474935+TmzVQS@users.noreply.github.com"
   profil de côté avant un renouvellement (et le remet si la compilation échoue).
 - Xcode garde les équipes d'un compte déconnecté (`IDEProvisioningTeamByIdentifier`) : se fier à
   `Identities.accountConnected()`.
+- Mac verrouillé : Xcode 27 efface le compte si `-allowProvisioningUpdates` tourne. Passer par `Xcode.accountOptions()`.

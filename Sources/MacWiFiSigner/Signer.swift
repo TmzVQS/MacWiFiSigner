@@ -65,13 +65,29 @@ enum Signer {
             }
             guard let first = ready.first else { continue }
 
+            // Prolonger demande le compte Apple : jamais Mac verrouillé, sinon Xcode le déconnecte
+            let locked = Xcode.screenLocked
+            if locked, !update {
+                say("\(app.name) : à signer, mais le Mac est verrouillé. Ce sera fait après le déverrouillage.")
+                outcome.waiting.append("\(app.name) (Mac verrouillé)")
+                let left = ready.compactMap { state.record(app: app.id, device: $0.udid)?.expiresAt.timeIntervalSinceNow }.min()
+                if let left, left < Schedule.lastDay, state.retryAfter?[app.id.uuidString] == nil {
+                    notify("\(app.name) expire bientôt", "Déverrouille ce Mac quelques minutes pour la prolonger.", config)
+                }
+                continue
+            }
+            // L'écran reste allumé pendant la signature : en s'éteignant, il verrouillerait le Mac
+            let awake = ProcessInfo.processInfo.beginActivity(options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled],
+                                                              reason: "Signature de \(app.name)")
+            defer { ProcessInfo.processInfo.endActivity(awake) }
+
             say("▸ \(app.name) : signature pour \(ready.map(\.name).joined(separator: ", "))…")
             let product: Builder.Product
             let known = ready.compactMap { state.record(app: app.id, device: $0.udid) }
             // Sans cela, Xcode reprend le profil en cours et la fin ne recule pas. Pas pour un profil de moins
             // de 12 h (simple mise à jour de l'appli) : il n'y a rien à gagner.
             let fresh = known.first.map { ($0.profileCreatedAt ?? .distantPast).timeIntervalSinceNow > -12 * 3600 } ?? true
-            let old = fresh ? ProfileCache() : ProfileCache.setAside(bundleID: known[0].bundleID)
+            let old = fresh || locked ? ProfileCache() : ProfileCache.setAside(bundleID: known[0].bundleID)
             do {
                 product = try Builder.build(app, for: first, log: { say("  \($0)") })
                 old.discard()

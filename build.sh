@@ -31,6 +31,21 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key>              <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>        <string>14.0</string>
     <key>LSApplicationCategoryType</key>     <string>public.app-category.developer-tools</string>
+    <key>CFBundleDocumentTypes</key>
+    <array><dict>
+        <key>CFBundleTypeName</key>          <string>Appli iPhone (.ipa)</string>
+        <key>CFBundleTypeRole</key>          <string>Viewer</string>
+        <key>LSHandlerRank</key>             <string>Default</string>
+        <key>LSItemContentTypes</key>        <array><string>com.apple.itunes.ipa</string></array>
+    </dict></array>
+    <key>UTImportedTypeDeclarations</key>
+    <array><dict>
+        <key>UTTypeIdentifier</key>          <string>com.apple.itunes.ipa</string>
+        <key>UTTypeDescription</key>         <string>Appli iPhone</string>
+        <key>UTTypeConformsTo</key>          <array><string>public.data</string></array>
+        <key>UTTypeTagSpecification</key>
+        <dict><key>public.filename-extension</key><array><string>ipa</string></array></dict>
+    </dict></array>
     <key>NSHighResolutionCapable</key>       <true/>
     <key>NSHumanReadableCopyright</key>      <string>Mac Wi-Fi Signer</string>
 </dict>

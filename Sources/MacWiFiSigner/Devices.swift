@@ -70,6 +70,12 @@ enum Devices {
         }
     }
 
+    /// Jumelle l'iPhone branché (il affiche « Se fier à cet ordinateur »).
+    @discardableResult
+    static func pair(_ device: Device) -> Shell.Result {
+        Shell.xcrun(["devicectl", "manage", "pair", "--device", device.identifier], timeout: 90)
+    }
+
     /// Installe (ou remplace) une appli sur l'appareil.
     static func install(_ app: URL, on device: Device, onLine: ((String) -> Void)? = nil) -> Shell.Result {
         Shell.xcrun(["devicectl", "device", "install", "app", "--device", device.identifier, app.path],

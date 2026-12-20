@@ -5,20 +5,32 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var editing: SignedApp?
-    @State private var tab = 0
 
     var body: some View {
+        @Bindable var model = model
         VStack(spacing: 0) {
             header
+            if !model.accountConnected, !model.config.apps.isEmpty {
+                HStack {
+                    Label("Aucun compte Apple connecté dans Xcode : les applis ne pourront plus être prolongées.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Spacer()
+                    Button("Voir comment faire") { model.tab = 4 }
+                }
+                .padding(.horizontal, 16).padding(.bottom, 10)
+            }
             Divider()
-            TabView(selection: $tab) {
+            TabView(selection: $model.tab) {
+                SetupView().tabItem { Text("Assistant") }.tag(4)
                 AppsTab(editing: $editing).tabItem { Text("Applis") }.tag(0)
                 DevicesTab().tabItem { Text("Appareils") }.tag(1)
                 SettingsTab().tabItem { Text("Réglages") }.tag(2)
                 LogTab().tabItem { Text("Journal") }.tag(3)
-                HelpTab().tabItem { Text("Premiers pas") }.tag(4)
             }
             .padding(12)
+        }
+        .onOpenURL { url in
+            if url.pathExtension.lowercased() == "ipa" { model.importIPA(url) }
         }
         .sheet(item: $editing) { app in
             AppEditor(app: app) { saved in
@@ -201,7 +213,7 @@ private struct AppEditor: View {
                 }
                 Section("Appareils") {
                     if model.devices.isEmpty {
-                        Text("Aucun iPhone connu : voir l'onglet « Premiers pas ».").foregroundStyle(.secondary)
+                        Text("Aucun iPhone connu : voir l'onglet « Assistant ».").foregroundStyle(.secondary)
                     }
                     Toggle("Tous les iPhone et iPad", isOn: Binding(get: { app.devices.isEmpty }, set: { all in
                         app.devices = all ? [] : model.devices.map(\.udid)
@@ -254,7 +266,7 @@ private struct DevicesTab: View {
             }
             if model.devices.isEmpty && !model.loadingDevices {
                 ContentUnavailableView("Aucun appareil", systemImage: "iphone.slash",
-                                       description: Text("Branche l'iPhone une fois par câble et suis l'onglet « Premiers pas »."))
+                                       description: Text("Branche l'iPhone une fois par câble et suis l'onglet « Assistant »."))
             }
             List(model.devices) { d in
                 HStack {
@@ -282,10 +294,8 @@ private struct SettingsTab: View {
         @Bindable var model = model
         Form {
             Section("Quand re-signer") {
-                Stepper(value: $model.config.settings.renewHoursBefore, in: 6...144, step: 6) {
-                    Text("Quand il reste moins de \(Format.duration(model.config.settings.renewHoursBefore * 3600))")
-                }
-                Text("Avec un compte Apple gratuit, une appli est signée pour 7 jours. Par défaut, elle est re-signée au 6e jour, dès que l'iPhone est joignable.")
+                RenewPicker()
+                Text("Chaque signature repart pour 7 jours avec un compte gratuit, et ne coûte rien. Tous les 3 jours laisse 4 jours de marge si le Mac est éteint ou l'iPhone absent. L'appli se ferme pendant la réinstallation : tous les jours la coupe plus souvent, pour rien de plus.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Connexion") {
@@ -334,41 +344,5 @@ private struct LogTab: View {
 
     private func reload() {
         text = model.logText().split(separator: "\n").suffix(400).joined(separator: "\n")
-    }
-}
-
-// MARK: - Premiers pas
-
-private struct HelpTab: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                step(1, "Connecte ton identifiant Apple dans Xcode",
-                     "Xcode › Réglages › Comptes › « + ». Un compte gratuit suffit : les applis sont alors signées pour 7 jours, d'où Mac Wi-Fi Signer.")
-                step(2, "Branche l'iPhone une fois par câble",
-                     "Déverrouille-le et touche « Se fier à cet ordinateur ». Sur l'iPhone : Réglages › Confidentialité et sécurité › Mode développeur, à activer (l'iPhone redémarre).")
-                step(3, "Autorise la connexion par le Wi-Fi",
-                     "Dans Xcode › Window › Devices and Simulators, choisis l'iPhone et coche « Connect via network ». Tu peux ensuite débrancher le câble.")
-                step(4, "Ajoute tes applis",
-                     "Onglet « Applis » : le projet Xcode de ton appli (MeloDyx…) ou un .ipa. Choisis le schéma, puis « Signer maintenant » pour la première installation.")
-                step(5, "Active « Signer automatiquement »",
-                     "Un agent vérifie toutes les 30 minutes. Dès qu'une appli approche de la fin de ses 7 jours et que l'iPhone est sur le même Wi-Fi, elle est reconstruite, signée et réinstallée, sans rien perdre des données de l'appli.")
-                Divider()
-                Text("Plusieurs Mac ? Installe Mac Wi-Fi Signer sur chacun (Mac mini, MacBook Air…) avec le même identifiant Apple : celui qui est allumé et sur le même Wi-Fi que l'iPhone s'en occupe. Un compte gratuit est limité à 3 applis installées à la fois et à 10 identifiants d'applis par semaine.")
-                    .foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(4)
-        }
-    }
-
-    private func step(_ n: Int, _ title: String, _ text: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Text("\(n)").font(.headline).frame(width: 26, height: 26).background(Circle().fill(.tint.opacity(0.2)))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
     }
 }

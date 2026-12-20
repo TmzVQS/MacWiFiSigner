@@ -14,16 +14,16 @@
 
 Avec un **compte Apple gratuit**, une appli que tu installes toi-même sur ton iPhone (depuis Xcode) ne
 fonctionne que **7 jours**. Mac Wi-Fi Signer s'en occupe à ta place, comme AltStore, mais pour **tes**
-applis et avec **ton** Xcode : au 6e jour, dès que l'iPhone est sur le même Wi-Fi que le Mac, l'appli est
-reconstruite, signée de nouveau et réinstallée. Les données de l'appli sur l'iPhone sont gardées.
+applis et avec **ton** Xcode : tous les 3 jours (réglable), dès que l'iPhone est sur le même Wi-Fi que le Mac,
+l'appli est signée de nouveau pour 7 jours et réinstallée. Les données de l'appli sur l'iPhone sont gardées.
 
 | | |
 |---|---|
 | 🔨 **Projets Xcode** | Ajoute le `.xcodeproj` ou `.xcworkspace` de ton appli, choisis le schéma : c'est Xcode qui compile et renouvelle le profil (`-allowProvisioningUpdates`). |
-| 📦 **Fichiers .ipa** | Re-signe un `.ipa` avec ton compte (un petit projet « coquille » fait créer le profil par Xcode). Identifiant de bundle modifiable, extensions retirées. |
+| 📦 **Fichiers .ipa** | Re-signe un `.ipa` avec ton compte (un petit projet « coquille » fait créer le profil par Xcode). L'assistant lui donne un identifiant à toi ; extensions retirées. |
 | 📶 **Par le Wi-Fi** | Installation avec `devicectl`, sans câble (après un premier jumelage par câble). Option « seulement par le Wi-Fi ». |
 | 🆕 **Mises à jour** | Avec « git pull », chaque nouvelle version du code publiée sur GitHub est installée dans la demi-heure, sans attendre le renouvellement. |
-| ⏰ **Automatique** | Un agent launchd vérifie toutes les 30 min et à l'ouverture de session. Réglable : re-signer quand il reste moins de 6 h à 6 jours (24 h par défaut). |
+| ⏰ **Automatique** | Un agent launchd vérifie toutes les 30 min et à l'ouverture de session. Réglable : re-signer tous les 1 à 6 jours (3 par défaut). |
 | 📱 **Plusieurs appareils, plusieurs Mac** | Tous tes iPhone et iPad, ou ceux que tu choisis par appli. Installe-la sur chaque Mac (Mac mini, MacBook…) : celui qui est allumé et sur le Wi-Fi s'en charge. |
 | 🔔 **Notifications** | Quand une appli est signée de nouveau, ou en cas de problème (avec l'explication en clair). |
 | 🔒 **Rien à donner** | Aucun identifiant Apple n'est demandé : l'appli utilise le compte déjà connecté dans Xcode. |
@@ -39,14 +39,21 @@ Ensuite elle se met à jour toute seule (menu Mac Wi-Fi Signer → Rechercher le
 
 ## Premiers pas
 
-1. **Xcode** installé, avec ton identifiant Apple dans **Xcode › Réglages › Comptes** (un compte gratuit suffit).
-2. **Branche l'iPhone une fois** par câble : « Se fier à cet ordinateur », puis sur l'iPhone **Réglages ›
-   Confidentialité et sécurité › Mode développeur**.
-3. Dans **Xcode › Window › Devices and Simulators**, choisis l'iPhone et coche **Connect via network**. Tu peux
-   débrancher.
-4. Dans Mac Wi-Fi Signer : **Ajouter un projet Xcode…** (ou un .ipa), puis **Signer maintenant** pour la
-   première installation.
-5. Active **Signer automatiquement**. C'est tout.
+Ouvre l'appli : l'**assistant** montre quoi faire, et chaque étape passe au vert toute seule.
+
+1. **Xcode** : un bouton l'ouvre dans l'App Store s'il manque.
+2. **Ton compte Apple** : connecte-le dans Xcode (un compte gratuit suffit). C'est la seule chose à saisir.
+3. **Ton iPhone** : branche-le une fois, touche « Se fier à cet ordinateur » et active le mode développeur.
+4. **L'appli** : glisse le `.ipa` reçu dans la fenêtre, ou double-clique dessus.
+
+Le reste est automatique : identifiant, signature, installation, puis renouvellement par le Wi-Fi. Au premier
+lancement, si l'iPhone refuse d'ouvrir l'appli : **Réglages › Général › VPN et gestion de l'appareil › Faire
+confiance**.
+
+Pour ton propre projet Xcode : onglet **Applis › Ajouter un projet Xcode…**.
+
+**Tous les combien ?** Signer est gratuit et chaque signature repart pour 7 jours. Tous les 3 jours laisse de la marge
+si le Mac est éteint ; tous les jours marche aussi, mais l'appli se ferme à chaque réinstallation.
 
 > Limites d'Apple pour un compte gratuit : 3 applis installées à la fois par appareil, 10 identifiants
 > d'applis par semaine. Un compte payant (99 €/an) signe pour un an : l'appli marche aussi, elle aura juste

@@ -47,14 +47,31 @@ struct InstallRecord: Codable, Hashable {
     /// Fin de validité du profil de provisionnement embarqué (7 jours avec un compte gratuit).
     var expiresAt: Date
     var bundleID: String
+    /// Date de création du profil : c'est d'elle que partent les 7 jours.
+    var profileCreatedAt: Date?
 }
 
 struct Settings: Codable, Hashable {
-    /// Re-signer quand il reste moins que cela (en heures). 24 h = au 6e jour d'un profil de 7 jours.
-    var renewHoursBefore: Double = 24
+    /// Re-signer tous les N jours (1 à 6 : un compte gratuit signe pour 7 jours).
+    var renewEveryDays = 3
     /// N'installer que par le réseau local (Wi-Fi), jamais par câble.
     var wifiOnly = false
     var notifications = true
+
+    enum CodingKeys: String, CodingKey { case renewEveryDays, wifiOnly, notifications }
+    private enum OldKeys: String, CodingKey { case renewHoursBefore }
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        wifiOnly = try c.decodeIfPresent(Bool.self, forKey: .wifiOnly) ?? false
+        notifications = try c.decodeIfPresent(Bool.self, forKey: .notifications) ?? true
+        if let days = try c.decodeIfPresent(Int.self, forKey: .renewEveryDays) {
+            renewEveryDays = min(6, max(1, days))
+        } else if let hours = try d.container(keyedBy: OldKeys.self).decodeIfPresent(Double.self, forKey: .renewHoursBefore) {
+            // Avant la 1.1 : « quand il reste moins de N heures » sur 7 jours
+            renewEveryDays = min(6, max(1, 7 - Int((hours / 24).rounded(.up))))
+        }
+    }
 }
 
 struct Config: Codable {
@@ -68,6 +85,8 @@ struct State: Codable {
     var lastResult: String?
     /// Version du code (commit) installée, par appli suivie avec « git pull ».
     var builtCommits: [String: String]?
+    /// Après un échec, ou un profil qu'Apple n'a pas prolongé : pas de nouvel essai automatique avant cette date.
+    var retryAfter: [String: Date]?
 
     func record(app: UUID, device: String) -> InstallRecord? {
         records.first { $0.appID == app && $0.deviceUDID == device }
@@ -84,23 +103,34 @@ enum DueReason: Equatable {
     case neverInstalled
     case expiring(remaining: TimeInterval)
     case expired
+    case planned(days: Int)
 
     var label: String {
         switch self {
         case .neverInstalled: return "jamais installée par Mac Wi-Fi Signer"
         case .expired: return "signature expirée"
         case .expiring(let r): return "expire dans \(Format.duration(r))"
+        case .planned(let d): return d == 1 ? "signature de tous les jours" : "signature de tous les \(d) jours"
         }
     }
 }
 
 enum Schedule {
     /// nil : rien à faire pour le moment.
-    static func due(record: InstallRecord?, now: Date, renewBefore: TimeInterval) -> DueReason? {
+    /// Filet de sécurité : on n'attend jamais le dernier jour, quel que soit le réglage.
+    static let lastDay: TimeInterval = 24 * 3600
+    /// Tolérance (la vérification passe toutes les 30 min : sans elle, l'heure glisserait un peu chaque jour).
+    static let slack: TimeInterval = 3600
+
+    static func due(record: InstallRecord?, now: Date, everyDays: Int) -> DueReason? {
         guard let record else { return .neverInstalled }
         let remaining = record.expiresAt.timeIntervalSince(now)
         if remaining <= 0 { return .expired }
-        if remaining <= renewBefore { return .expiring(remaining: remaining) }
+        if remaining <= lastDay { return .expiring(remaining: remaining) }
+        // Une appli réinstallée avec un vieux profil compte depuis le profil, pas depuis l'installation
+        // (installations d'avant la 1.1 : date du profil déduite de ses 7 jours)
+        let signed = min(record.installedAt, record.profileCreatedAt ?? record.expiresAt.addingTimeInterval(-7 * 86400))
+        if now.timeIntervalSince(signed) >= Double(everyDays) * 86400 - slack { return .planned(days: everyDays) }
         return nil
     }
 }

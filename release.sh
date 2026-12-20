@@ -78,7 +78,7 @@ fi
 
 echo "▸ Commit et tag ${TAG}…"
 git add build.sh
-git commit -q -m "Version $VERSION" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+git commit -q -m "Version $VERSION"
 git tag "$TAG"
 BAD="$(git log --format='%ae %ce' origin/main..HEAD | tr ' ' '\n' | grep -v '^309474935+TmzVQS@users.noreply.github.com$' || true)"
 [ -z "$BAD" ] || { echo "✗ Un commit utilise une autre adresse que noreply : $BAD"; exit 1; }

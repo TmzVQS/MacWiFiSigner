@@ -30,7 +30,7 @@ enum Signer {
         let config = Store.loadConfig()
         var state = Store.loadState()
         var outcome = Outcome()
-        let renewBefore = config.settings.renewHoursBefore * 3600
+        let everyDays = config.settings.renewEveryDays
         let devices = Devices.list()
 
         for app in config.apps where app.enabled || force.contains(app.id) {
@@ -51,14 +51,15 @@ enum Signer {
             if update { say("Nouvelle version de \(app.name) disponible.") }
             let due = wanted.filter { d in
                 force.contains(app.id) || update ||
-                    Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), renewBefore: renewBefore) != nil
+                    Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), everyDays: everyDays) != nil
             }
             guard !due.isEmpty else { continue }
+            if !force.contains(app.id), !update, let wait = state.retryAfter?[app.id.uuidString], wait > Date() { continue }
             let ready = due.filter { d in
                 d.paired && d.reachable && d.developerMode != "disabled" && (!config.settings.wifiOnly || d.overWiFi)
             }
             for d in due where !ready.contains(d) {
-                let reason = Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), renewBefore: renewBefore)
+                let reason = Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), everyDays: everyDays)
                 say("\(app.name) → \(d.name) : \(reason?.label ?? "à signer"), mais l'appareil est \(d.status).")
                 outcome.waiting.append("\(app.name) (\(d.name))")
             }
@@ -66,20 +67,39 @@ enum Signer {
 
             say("▸ \(app.name) : signature pour \(ready.map(\.name).joined(separator: ", "))…")
             let product: Builder.Product
+            let known = ready.compactMap { state.record(app: app.id, device: $0.udid) }
+            // Sans cela, Xcode reprend le profil en cours et la fin ne recule pas. Pas pour un profil de moins
+            // de 12 h (simple mise à jour de l'appli) : il n'y a rien à gagner.
+            let fresh = known.first.map { ($0.profileCreatedAt ?? .distantPast).timeIntervalSinceNow > -12 * 3600 } ?? true
+            let old = fresh ? ProfileCache() : ProfileCache.setAside(bundleID: known[0].bundleID)
             do {
                 product = try Builder.build(app, for: first, log: { say("  \($0)") })
+                old.discard()
             } catch {
+                old.restore()
+                state.retryAfter = (state.retryAfter ?? [:]).merging([app.id.uuidString: Date().addingTimeInterval(3 * 3600)]) { _, n in n }
+                Store.saveState(state)
                 say("✗ \(app.name) : \(error.localizedDescription)")
                 outcome.failed.append(app.name)
                 notify("\(app.name) n'a pas pu être signée", error.localizedDescription, config)
                 continue
             }
+            state.retryAfter?[app.id.uuidString] = nil
             for d in ready {
+                // Apple a rendu un profil qui ne va pas plus loin : réinstaller ne servirait à rien
+                if !force.contains(app.id), !update, let r = state.record(app: app.id, device: d.udid),
+                   product.profile.expiration <= r.expiresAt.addingTimeInterval(60) {
+                    say("  Profil pas prolongé par Apple pour l'instant : nouvel essai dans 6 h.")
+                    state.retryAfter = (state.retryAfter ?? [:]).merging([app.id.uuidString: Date().addingTimeInterval(6 * 3600)]) { _, n in n }
+                    Store.saveState(state)
+                    continue
+                }
                 say("  Installation sur \(d.name)…")
                 let r = Devices.install(product.app, on: d)
                 if r.ok {
                     state.upsert(InstallRecord(appID: app.id, deviceUDID: d.udid, deviceName: d.name, installedAt: Date(),
-                                               expiresAt: product.profile.expiration, bundleID: product.profile.bundleID))
+                                               expiresAt: product.profile.expiration, bundleID: product.profile.bundleID,
+                                               profileCreatedAt: product.profile.creation))
                     if let head { state.builtCommits = (state.builtCommits ?? [:]).merging([app.id.uuidString: head]) { _, n in n } }
                     Store.saveState(state)
                     say("✓ \(app.name) installée sur \(d.name), valable jusqu'au \(Format.date(product.profile.expiration)).")
@@ -87,6 +107,8 @@ enum Signer {
                 } else {
                     say("✗ Installation de \(app.name) sur \(d.name) : \(Builder.explain(r.tail(6)))")
                     outcome.failed.append("\(app.name) (\(d.name))")
+                    state.retryAfter = (state.retryAfter ?? [:]).merging([app.id.uuidString: Date().addingTimeInterval(3 * 3600)]) { _, n in n }
+                    Store.saveState(state)
                     notify("\(app.name) n'a pas pu être installée", "Sur \(d.name). Détails dans le journal de Mac Wi-Fi Signer.", config)
                 }
             }

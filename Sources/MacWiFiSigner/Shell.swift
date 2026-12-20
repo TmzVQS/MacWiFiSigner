@@ -22,6 +22,10 @@ enum Shell {
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = args
         if let cwd { p.currentDirectoryURL = cwd }
+        // Xcode installé mais pas sélectionné (outils en ligne de commande seuls) : on le désigne, sans mot de passe
+        if let dir = Xcode.developerDirOverride {
+            p.environment = ProcessInfo.processInfo.environment.merging(["DEVELOPER_DIR": dir]) { _, n in n }
+        }
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe

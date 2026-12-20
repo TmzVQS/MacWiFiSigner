@@ -24,3 +24,7 @@ git config user.email "309474935+TmzVQS@users.noreply.github.com"
   `codesign`/`security` pour les .ipa. Aucun identifiant Apple n'est demandé ni stocké par l'appli.
 - Données : `~/Library/Application Support/Mac Wi-Fi Signer/` (config.json, state.json, journal.txt, builds/).
 - Tests : `Tests/run-unit.sh`.
+- Xcode réutilise un profil tant qu'il est valide : recompiler ne prolonge rien. `ProfileCache.setAside` met le
+  profil de côté avant un renouvellement (et le remet si la compilation échoue).
+- Xcode garde les équipes d'un compte déconnecté (`IDEProvisioningTeamByIdentifier`) : se fier à
+  `Identities.accountConnected()`.

@@ -10,21 +10,46 @@ final class ScheduleTests: XCTestCase {
     }
 
     func testNeverInstalledIsDue() {
-        XCTAssertEqual(Schedule.due(record: nil, now: now, renewBefore: 86400), .neverInstalled)
+        XCTAssertEqual(Schedule.due(record: nil, now: now, everyDays: 3), .neverInstalled)
     }
 
     func testFreshProfileIsNotDue() {
-        XCTAssertNil(Schedule.due(record: record(expiresIn: 5 * 86400), now: now, renewBefore: 86400))
+        XCTAssertNil(Schedule.due(record: record(expiresIn: 5 * 86400), now: now, everyDays: 3))
+    }
+
+    func testEveryNDays() {
+        func aged(_ hours: Double, profile: Double? = nil) -> InstallRecord {
+            var r = record(expiresIn: (168 - hours) * 3600)
+            r.installedAt = now.addingTimeInterval(-hours * 3600)
+            r.profileCreatedAt = profile.map { now.addingTimeInterval(-$0 * 3600) }
+            return r
+        }
+        XCTAssertNil(Schedule.due(record: aged(10), now: now, everyDays: 1))
+        XCTAssertEqual(Schedule.due(record: aged(24), now: now, everyDays: 1), .planned(days: 1))
+        XCTAssertNil(Schedule.due(record: aged(48), now: now, everyDays: 3))
+        XCTAssertEqual(Schedule.due(record: aged(72), now: now, everyDays: 3), .planned(days: 3))
+        // Réinstallée à l'instant avec un profil de 3 jours : c'est l'âge du profil qui compte
+        XCTAssertEqual(Schedule.due(record: aged(0, profile: 72), now: now, everyDays: 3), .planned(days: 3))
+    }
+
+    func testOldSettingsAreKept() throws {
+        let old = #"{"apps":[],"settings":{"notifications":false,"renewHoursBefore":72,"wifiOnly":true}}"#
+        let s = try JSONDecoder().decode(Config.self, from: Data(old.utf8)).settings
+        XCTAssertEqual(s.renewEveryDays, 4)
+        XCTAssertTrue(s.wifiOnly)
+        XCTAssertFalse(s.notifications)
+        let again = try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s))
+        XCTAssertEqual(again, s)
     }
 
     func testSixthDayIsDue() {
         // Profil de 7 jours installé il y a 6 j 2 h : il reste 22 h
-        XCTAssertEqual(Schedule.due(record: record(expiresIn: 22 * 3600), now: now, renewBefore: 86400),
+        XCTAssertEqual(Schedule.due(record: record(expiresIn: 22 * 3600), now: now, everyDays: 3),
                        .expiring(remaining: 22 * 3600))
     }
 
     func testExpired() {
-        XCTAssertEqual(Schedule.due(record: record(expiresIn: -10), now: now, renewBefore: 86400), .expired)
+        XCTAssertEqual(Schedule.due(record: record(expiresIn: -10), now: now, everyDays: 3), .expired)
     }
 
     func testDurationFormat() {
@@ -127,5 +152,52 @@ final class ParsingTests: XCTestCase {
         s.upsert(b)
         XCTAssertEqual(s.records.count, 1)
         XCTAssertEqual(s.record(app: id, device: "d")?.bundleID, "c")
+    }
+}
+
+final class SetupTests: XCTestCase {
+    func testXcodeTeams() throws {
+        let plist: [String: Any] = ["IDEProvisioningTeamByIdentifier": ["X": [["teamID": "A1B2C3D4E5", "teamName": "Jean (Personal Team)", "isFreeProvisioningTeam": true]]]]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        XCTAssertEqual(Identities.parseXcodeTeams(data), [Team(id: "A1B2C3D4E5", person: "Jean (Personal Team)")])
+        XCTAssertEqual(Identities.parseXcodeTeams(Data()), [])
+    }
+
+    func testAccountSignedOut() throws {
+        func accounts(_ list: [[String: String]]) throws -> Bool? {
+            Identities.parseAccounts(try PropertyListSerialization.data(
+                fromPropertyList: ["DVTDeveloperAccountManagerAppleIDLists": ["IDE.Identifiers.Prod": list]], format: .xml, options: 0))
+        }
+        XCTAssertEqual(try accounts([]), false)
+        XCTAssertEqual(try accounts([["identifier": "x"]]), true)
+        XCTAssertNil(Identities.parseAccounts(Data()))
+    }
+
+    func testPersonalBundleID() {
+        let id = Builder.personalBundleID("io.github.x.app", team: "A1B2C3D4E5")
+        XCTAssertEqual(id, "io.github.x.app.a1b2c3d4e5")
+        XCTAssertEqual(Builder.personalBundleID(id, team: "A1B2C3D4E5"), id)
+    }
+
+    func testMissingPlatform() {
+        XCTAssertTrue(Builder.missingPlatform("error: iOS 27.3 is not installed. Please download and install the platform"))
+        XCTAssertFalse(Builder.missingPlatform("error: No Accounts"))
+    }
+
+    func testIPAInfo() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("mws-test-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        let app = dir.appendingPathComponent("Payload/Demo.app/Watch/Other.app")
+        try fm.createDirectory(at: app, withIntermediateDirectories: true)
+        func write(_ id: String, _ url: URL) throws {
+            try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id, "CFBundleName": "Démo", "CFBundleShortVersionString": "2.1"], format: .binary, options: 0).write(to: url)
+        }
+        try write("com.x.watch", app.appendingPathComponent("Info.plist"))
+        try write("com.x.demo", dir.appendingPathComponent("Payload/Demo.app/Info.plist"))
+        let ipa = dir.appendingPathComponent("a.ipa")
+        XCTAssertTrue(Shell.run("/usr/bin/zip", ["-qr", ipa.path, "Payload"], cwd: dir).ok)
+        XCTAssertEqual(Builder.ipaInfo(ipa), .init(name: "Démo", bundleID: "com.x.demo", version: "2.1"))
+        XCTAssertNil(Builder.ipaInfo(dir.appendingPathComponent("absent.ipa")))
     }
 }

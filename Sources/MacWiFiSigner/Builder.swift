@@ -33,6 +33,20 @@ enum Builder {
         }
     }
 
+    /// Lance xcodebuild ; s'il manque la prise en charge d'iOS (Xcode tout neuf), la télécharge et recommence.
+    static func xcodebuild(_ args: [String], timeout: TimeInterval, log: Log, onLine: ((String) -> Void)? = nil) -> Shell.Result {
+        let r = Shell.run("/usr/bin/xcrun", ["xcodebuild"] + args, timeout: timeout, onLine: onLine)
+        guard !r.ok, missingPlatform(r.output) else { return r }
+        log("Xcode n'a pas encore la prise en charge d'iOS : téléchargement (plusieurs Go, une seule fois)…")
+        let d = Shell.run("/usr/bin/xcrun", ["xcodebuild", "-downloadPlatform", "iOS"], timeout: 3 * 3600)
+        guard d.ok else { return d }
+        return Shell.run("/usr/bin/xcrun", ["xcodebuild"] + args, timeout: timeout, onLine: onLine)
+    }
+
+    static func missingPlatform(_ log: String) -> Bool {
+        log.range(of: #"iOS [0-9.]+ is not installed"#, options: .regularExpression) != nil
+    }
+
     // MARK: - Projet Xcode
 
     static func buildProject(_ item: SignedApp, device: Device?, log: @escaping Log) throws -> Product {
@@ -55,7 +69,7 @@ enum Builder {
             args += ["DEVELOPMENT_TEAM=\(team)", "CODE_SIGN_STYLE=Automatic"]
         }
         log("xcodebuild \(scheme) (\(item.configuration))…")
-        let r = Shell.run("/usr/bin/xcrun", ["xcodebuild"] + args, timeout: 3600, onLine: { line in
+        let r = xcodebuild(args, timeout: 3600, log: log, onLine: { line in
             if line.contains("error:") || line.hasPrefix("** ") { log(line) }
         })
         guard r.ok else { throw Failure.build(r.tail(15)) }
@@ -98,6 +112,30 @@ enum Builder {
     }
 
     // MARK: - .ipa
+
+    struct IPAInfo: Equatable { var name: String; var bundleID: String; var version: String }
+
+    /// Nom, identifiant et version d'un .ipa, sans l'ouvrir en entier.
+    static func ipaInfo(_ ipa: URL) -> IPAInfo? {
+        let list = Shell.run("/usr/bin/unzip", ["-Z1", ipa.path], timeout: 60)
+        guard let entry = list.output.split(separator: "\n").map(String.init).first(where: {
+            let p = $0.split(separator: "/")
+            return p.count == 3 && p[0] == "Payload" && p[1].hasSuffix(".app") && p[2] == "Info.plist"
+        }) else { return nil }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mws-ipa-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        guard Shell.run("/usr/bin/unzip", ["-q", "-j", ipa.path, entry, "-d", tmp.path], timeout: 60).ok else { return nil }
+        let info = tmp.appendingPathComponent("Info.plist")
+        guard let id = plistValue(info, "CFBundleIdentifier") else { return nil }
+        return IPAInfo(name: plistValue(info, "CFBundleDisplayName") ?? plistValue(info, "CFBundleName") ?? ipa.deletingPathExtension().lastPathComponent,
+                       bundleID: id, version: plistValue(info, "CFBundleShortVersionString") ?? "")
+    }
+
+    /// Identifiant propre à l'équipe : celui de l'auteur est déjà pris chez Apple.
+    static func personalBundleID(_ original: String, team: String) -> String {
+        let suffix = "." + team.lowercased()
+        return original.hasSuffix(suffix) ? original : original + suffix
+    }
 
     /// Re-signe un .ipa avec un profil obtenu par Xcode pour le même identifiant de bundle
     /// (un petit projet « coquille » est construit une fois pour que Xcode crée ou renouvelle le profil).
@@ -180,12 +218,12 @@ enum Builder {
         let dir = work.appendingPathComponent("coquille", isDirectory: true)
         try StubProject.write(to: dir, bundleID: bundleID, team: team)
         let derived = work.appendingPathComponent("coquille-build", isDirectory: true)
-        let r = Shell.run("/usr/bin/xcrun", ["xcodebuild", "-project", dir.appendingPathComponent("Coquille.xcodeproj").path,
+        let r = xcodebuild(["-project", dir.appendingPathComponent("Coquille.xcodeproj").path,
                                              "-scheme", "Coquille", "-configuration", "Release",
                                              "-destination", device.map { "id=\($0.udid)" } ?? "generic/platform=iOS",
                                              "-derivedDataPath", derived.path,
                                              "-allowProvisioningUpdates", "-allowProvisioningDeviceRegistration", "build"],
-                          timeout: 1800)
+                           timeout: 1800, log: log)
         guard r.ok else { throw Failure.build(r.tail(15)) }
         guard let app = firstApp(in: derived.appendingPathComponent("Build/Products/Release-iphoneos")) else { throw Failure.noProduct }
         return app

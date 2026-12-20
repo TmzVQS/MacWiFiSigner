@@ -77,12 +77,21 @@ enum SelfUpdate {
     static func start(repo: String) {
         self.repo = repo
         // Laisse la fenêtre s'ouvrir avant de solliciter le réseau.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-            guard automatic else { return }
-            if let last = UserDefaults.standard.object(forKey: lastCheckKey) as? Date,
-               Date().timeIntervalSince(last) < 20 * 3600 { return }
-            Task { @MainActor in await check(interactive: false) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { checkIfDue() }
+        // L'app reste ouverte des semaines dans la barre des menus : le lancement ne suffit pas.
+        // Au retour dans l'app plutôt que par minuterie, pour ne jamais surgir devant autre chose.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                               object: nil, queue: .main) { _ in
+            if NSApp.keyWindow?.styleMask.contains(.fullScreen) != true { checkIfDue() }
         }
+    }
+
+    /// Recherche silencieuse, au plus une fois par jour.
+    private static func checkIfDue() {
+        guard automatic else { return }
+        if let last = UserDefaults.standard.object(forKey: lastCheckKey) as? Date,
+           Date().timeIntervalSince(last) < 20 * 3600 { return }
+        Task { @MainActor in await check(interactive: false) }
     }
 
     /// « Rechercher les mises à jour… » : vérifie tout de suite et dit toujours ce qu'il en est.

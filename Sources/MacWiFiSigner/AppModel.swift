@@ -33,8 +33,41 @@ final class AppModel {
 
     init() {
         if config.apps.isEmpty { tab = 4 }
+        watchStore()
         refreshDevices()
         refreshAccount()
+    }
+
+    // MARK: - Fichiers partagés avec l'agent
+
+    /// L'agent (toutes les 30 min) écrit state.json, et config.json peut changer hors de l'appli : sans
+    /// relecture, la fenêtre ouverte depuis des jours réécrirait sa vieille copie au premier réglage
+    /// touché (appli ajoutée ailleurs perdue, signatures de l'agent oubliées). Les deux fichiers sont
+    /// écrits d'un coup (renommage), ce qui touche le dossier : c'est lui qu'on surveille.
+    private var storeWatch: DispatchSourceFileSystemObject?
+    private var storeDates: (config: Date?, state: Date?) = (nil, nil)
+
+    private func watchStore() {
+        storeDates = (Self.modified(Store.configURL), Self.modified(Store.stateURL))
+        let fd = open(Store.folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reloadIfChanged() } }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        storeWatch = source
+    }
+
+    /// Relit ce qui a changé sur le disque. Pendant une signature lancée d'ici, l'état est relu à la fin.
+    func reloadIfChanged() {
+        let dates = (config: Self.modified(Store.configURL), state: Self.modified(Store.stateURL))
+        if dates.config != storeDates.config { config = Store.loadConfig() }
+        if dates.state != storeDates.state, !busy { state = Store.loadState() }
+        storeDates = (dates.config, busy ? storeDates.state : dates.state)
+    }
+
+    private static func modified(_ url: URL) -> Date? {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
     }
 
     func refreshAccount() {
@@ -151,17 +184,22 @@ final class AppModel {
 
     // MARK: - Applis
 
-    func save() { Store.saveConfig(config) }
+    func save() {
+        Store.saveConfig(config)
+        storeDates.config = Self.modified(Store.configURL)
+    }
 
     func upsert(_ app: SignedApp) {
+        reloadIfChanged()
         if let i = config.apps.firstIndex(where: { $0.id == app.id }) { config.apps[i] = app } else { config.apps.append(app) }
         save()
     }
 
     func remove(_ app: SignedApp) {
+        reloadIfChanged()
         config.apps.removeAll { $0.id == app.id }
         state.records.removeAll { $0.appID == app.id }
-        save(); Store.saveState(state)
+        save(); Store.saveState(state); storeDates.state = Self.modified(Store.stateURL)
         try? FileManager.default.removeItem(at: Store.buildsURL.appendingPathComponent(app.id.uuidString))
     }
 
@@ -183,6 +221,7 @@ final class AppModel {
                 self.liveLog.append(outcome.summary)
                 self.state = Store.loadState()
                 self.busy = false
+                self.storeDates.state = Self.modified(Store.stateURL)
                 then?(outcome)
                 self.refreshDevices()
                 self.refreshAccount()

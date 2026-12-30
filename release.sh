@@ -21,7 +21,7 @@ NAME="Mac Wi-Fi Signer"                     # nom affiché
 REPO="TmzVQS/MacWiFiSigner"
 APP="dist/Mac Wi-Fi Signer.app"
 ASSET="MacWiFiSigner"                    # préfixe du zip
-BUILD="./install.sh"                # compile et installe dans /Applications
+BUILD="${BUILD:-./install.sh}"                # compile et installe dans /Applications (BUILD=./build.sh : sans installer)
 # ─────────────────────────────────────────────────────────────────────────────
 
 VERSION="${1:-}"

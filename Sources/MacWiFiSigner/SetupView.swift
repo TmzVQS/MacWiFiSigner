@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct SetupView: View {
     @Environment(AppModel.self) private var model
     @State private var dropping = false
+    @State private var link = ""
+    @State private var searching = false
 
     var body: some View {
         ScrollView {
@@ -103,9 +105,18 @@ struct SetupView: View {
                     Button("Réessayer") { model.installSetupApp() }
                 }
             } else {
-                Text("Glisse ici le fichier .ipa que tu as reçu, ou double-clique dessus dans le Finder.")
+                Text("Colle le lien GitHub de l'appli : elle s'installera, puis se mettra à jour toute seule. Ou glisse ici le fichier .ipa que tu as reçu.")
             }
-            Button(model.setupApp == nil ? "Choisir le .ipa…" : "Choisir un autre .ipa…") { pick() }.disabled(model.busy)
+            HStack {
+                TextField(model.setupApp == nil ? "github.com/auteur/appli" : "Une autre appli : github.com/auteur/appli", text: $link)
+                    .textFieldStyle(.roundedBorder).frame(maxWidth: 320).onSubmit(fromGitHub)
+                Button("Installer", action: fromGitHub).disabled(GitHubIPA.parse(link) == nil)
+                if searching { ProgressView().controlSize(.small) }
+                Text("ou").foregroundStyle(.secondary)
+                Button("Choisir un fichier .ipa…") { pick() }
+            }
+            .disabled(model.busy || searching)
+            if model.setupApp == nil, let e = model.setupError { Text(e).font(.callout).foregroundStyle(.orange) }
         }
     }
 
@@ -118,6 +129,16 @@ struct SetupView: View {
             Text(model.agentInstalled
                  ? "Le renouvellement automatique est activé : garde ce Mac allumé et l'iPhone sur le même Wi-Fi de temps en temps."
                  : "Le renouvellement automatique s'activera après la première installation.")
+        }
+    }
+
+    private func fromGitHub() {
+        guard !searching, GitHubIPA.parse(link) != nil else { return }
+        searching = true
+        Task {
+            await model.setupFromGitHub(link)
+            if model.setupError == nil { link = "" }
+            searching = false
         }
     }
 

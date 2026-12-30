@@ -26,6 +26,7 @@ struct ContentView: View {
                 DevicesTab().tabItem { Text("Appareils") }.tag(1)
                 SettingsTab().tabItem { Text("Réglages") }.tag(2)
                 LogTab().tabItem { Text("Journal") }.tag(3)
+                HelpTab().tabItem { Text("Aide") }.tag(5)
             }
             .padding(12)
         }
@@ -34,7 +35,7 @@ struct ContentView: View {
         }
         .sheet(item: $editing) { app in
             AppEditor(app: app) { saved in
-                if let saved { model.upsert(saved) } else if !model.config.apps.contains(where: { $0.id == app.id }) { GitHubIPA.delete(app.id) }
+                if let saved { model.config.apps.contains { $0.id == saved.id } ? model.upsert(saved) : model.addAndInstall(saved) } else if !model.config.apps.contains(where: { $0.id == app.id }) { GitHubIPA.delete(app.id) }
                 editing = nil
             }
             .environment(model)
@@ -74,31 +75,33 @@ struct ContentView: View {
 private struct AppsTab: View {
     @Environment(AppModel.self) private var model
     @Binding var editing: SignedApp?
-    @State private var addingFromGitHub = false
+    @State private var adding = false
     @State private var found: SignedApp?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Button("Ajouter un projet Xcode…") { pick(project: true) }
-                Button("Ajouter un .ipa…") { pick(project: false) }
-                Button("Ajouter depuis GitHub…") { addingFromGitHub = true }
+                Button { adding = true } label: { Label("Ajouter une appli…", systemImage: "plus") }
                 Spacer()
+                Button { model.tab = 5 } label: { Label("Comment ça marche ?", systemImage: "questionmark.circle") }
             }
-            .sheet(isPresented: $addingFromGitHub, onDismiss: { editing = found; found = nil }) {
-                GitHubSheet { found = $0; addingFromGitHub = false }.environment(model)
+            .sheet(isPresented: $adding, onDismiss: { editing = found; found = nil }) {
+                AddSheet { found = $0; adding = false }.environment(model)
             }
             if model.config.apps.isEmpty {
                 ContentUnavailableView("Aucune appli",
                                        systemImage: "iphone.gen3",
-                                       description: Text("Ajoute un projet Xcode (le tien, comme MeloDyx) ou un .ipa : Mac Wi-Fi Signer le signera de nouveau avant la fin des 7 jours."))
+                                       description: Text("Clique sur « Ajouter une appli… » et colle son lien GitHub, ou choisis son fichier. Elle sera ensuite renouvelée toute seule."))
             } else {
                 List {
                     ForEach(DeviceFamily.allCases) { family in
                         let apps = model.apps(in: family)
                         if !apps.isEmpty {
                             Section {
-                                ForEach(apps) { app in AppRow(app: app, family: family, editing: $editing) }
+                                // La même appli peut être dans les deux parties : sans identité propre, la liste confondrait ses lignes
+                                ForEach(apps.map { FamilyApp(app: $0, family: family) }) { row in
+                                    AppRow(app: row.app, family: family, editing: $editing)
+                                }
                             } header: {
                                 Label("\(family.rawValue) · \(apps.count) appli\(apps.count > 1 ? "s" : "")", systemImage: family.symbol)
                                     .font(.title3.bold()).foregroundStyle(.primary).padding(.vertical, 4)
@@ -121,26 +124,11 @@ private struct AppsTab: View {
             }
         }
     }
+}
 
-    private func pick(project: Bool) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.treatsFilePackagesAsDirectories = false
-        if project {
-            panel.message = "Choisis le projet (.xcodeproj) ou l'espace de travail (.xcworkspace) de l'appli"
-            panel.allowedContentTypes = [UTType(filenameExtension: "xcodeproj"), UTType(filenameExtension: "xcworkspace")].compactMap { $0 }
-        } else {
-            panel.message = "Choisis le fichier .ipa de l'appli"
-            panel.allowedContentTypes = [UTType(filenameExtension: "ipa")].compactMap { $0 }
-        }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        var app = SignedApp(name: url.deletingPathExtension().lastPathComponent,
-                            kind: project ? .project : .ipa, path: url.path)
-        app.teamID = model.teams.first?.id
-        if project { app.teamID = nil }
-        editing = app
-    }
+private struct FamilyApp: Identifiable {
+    let app: SignedApp, family: DeviceFamily
+    var id: String { "\(family.rawValue)-\(app.id)" }
 }
 
 private struct AppRow: View {
@@ -154,16 +142,14 @@ private struct AppRow: View {
             Image(systemName: app.kind == .project ? "hammer.fill" : "shippingbox.fill")
                 .font(.title2).foregroundStyle(app.enabled ? Color.accentColor : .secondary).frame(width: 28)
                 .help(app.kind == .project ? "Compilée depuis son projet Xcode : les nouvelles versions peuvent arriver toutes seules"
-                                           : "Installée depuis un fichier .ipa : pour la mettre à jour, dépose le nouveau fichier dans l'assistant, ou donne son dépôt GitHub dans « Modifier »")
+                                           : "Installée depuis un fichier .ipa : pour la mettre à jour, colle son lien GitHub dans « Modifier »")
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(app.name).font(.headline)
                     if !app.enabled { Text("en pause").font(.caption).foregroundStyle(.secondary) }
                 }
-                Text(app.kind == .project ? "Projet \(app.scheme ?? "?") · \(app.configuration)" : ipaText)
-                    .font(.caption).foregroundStyle(.secondary)
-                Text(app.source ?? (app.path as NSString).abbreviatingWithTildeInPath)
-                    .font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                Text(kindText).font(.caption).foregroundStyle(.secondary)
+                    .help(app.source ?? (app.path as NSString).abbreviatingWithTildeInPath)
                 let targets = model.targets(app, in: family)
                 let records = model.records(for: app).filter { targets.contains($0.deviceUDID) }
                 if records.isEmpty {
@@ -195,15 +181,16 @@ private struct AppRow: View {
         .padding(.vertical, 4)
     }
 
-    private var ipaText: String {
-        guard app.source != nil else { return "Fichier .ipa" }
-        guard let card = GitHubIPA.card(app.id) else { return "Dernier .ipa de GitHub" }
-        return "Dernier .ipa de GitHub · version \(card.version)"
+    private var kindText: String {
+        let updates = app.followsUpdates ? "se met à jour toute seule depuis GitHub" : "pas de mise à jour automatique"
+        if app.kind == .project { return "Projet Xcode · \(updates)" }
+        let version = app.source == nil ? nil : GitHubIPA.card(app.id)?.version
+        return "Fichier .ipa\(version.map { " \($0)" } ?? "") · \(updates)"
     }
 }
 
-/// Demande le dépôt, télécharge son dernier .ipa, puis passe la main à la fiche de l'appli.
-private struct GitHubSheet: View {
+/// « Ajouter une appli » : les trois façons, expliquées, la plus simple en premier.
+struct AddSheet: View {
     @Environment(AppModel.self) private var model
     let done: (SignedApp?) -> Void
     @State private var link = ""
@@ -212,84 +199,100 @@ private struct GitHubSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Suivre un .ipa sur GitHub").font(.title3.bold())
-            Text("Le dernier .ipa des releases du dépôt est installé, puis chaque nouvelle version arrive toute seule. Le dépôt doit être public.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("github.com/auteur/depot", text: $link).textFieldStyle(.roundedBorder).onSubmit(search).disabled(searching)
+            Text("Ajouter une appli").font(.title3.bold())
+            choice("link", "Un lien GitHub (le plus simple)",
+                   "Colle l'adresse de la page GitHub de l'appli. Elle s'installe, puis se met à jour toute seule.") {
+                HStack {
+                    TextField("github.com/auteur/appli", text: $link).textFieldStyle(.roundedBorder).onSubmit(search)
+                    Button("Continuer", action: search).keyboardShortcut(.defaultAction).disabled(GitHubIPA.parse(link) == nil)
+                }
+            }
+            choice("shippingbox.fill", "Un fichier .ipa",
+                   "Le fichier d'une appli, reçu ou téléchargé. Il ne se met pas à jour tout seul.") {
+                Button("Choisir le fichier…") { pick(project: false) }
+            }
+            choice("hammer.fill", "Un projet Xcode sur ce Mac",
+                   "Le code d'une appli. Si son dossier vient de GitHub (récupéré avec git), les nouvelles versions arrivent toutes seules.") {
+                Button("Choisir le projet…") { pick(project: true) }
+            }
             if let error { Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             HStack {
-                if searching { ProgressView().controlSize(.small); Text("Téléchargement…").foregroundStyle(.secondary) }
+                if searching { ProgressView().controlSize(.small); Text("Lecture de l'appli…").foregroundStyle(.secondary) }
                 Spacer()
-                Button("Annuler") { done(nil) }.keyboardShortcut(.cancelAction).disabled(searching)
-                Button("Continuer", action: search).keyboardShortcut(.defaultAction).disabled(searching || GitHubIPA.parse(link) == nil)
+                Button("Annuler") { done(nil) }.keyboardShortcut(.cancelAction)
             }
         }
+        .disabled(searching)
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 520)
+    }
+
+    private func choice(_ symbol: String, _ title: String, _ text: String, @ViewBuilder action: () -> some View) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: symbol).font(.title2).foregroundStyle(.tint).frame(width: 28)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.headline)
+                Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                action()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func search() {
-        guard !searching, GitHubIPA.parse(link) != nil else { return }
+        guard GitHubIPA.parse(link) != nil else { return }
+        prepare { try await model.appFromGitHub(link) }
+    }
+
+    private func prepare(_ make: @escaping @MainActor () async throws -> SignedApp) {
+        guard !searching else { return }
         searching = true
         error = nil
         Task {
-            do { done(try await model.appFromGitHub(link)) } catch { self.error = error.localizedDescription }
+            do { done(try await make()) } catch { self.error = error.localizedDescription }
             searching = false
+        }
+    }
+
+    private func pick(project: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.message = project ? "Choisis le projet (.xcodeproj ou .xcworkspace) dans le dossier de l'appli" : "Choisis le fichier .ipa de l'appli"
+        panel.allowedContentTypes = (project ? ["xcodeproj", "xcworkspace"] : ["ipa"]).compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if project {
+            done(SignedApp(name: url.deletingPathExtension().lastPathComponent, kind: .project, path: url.path))
+        } else {
+            prepare { try await model.appFromFile(url) }
         }
     }
 }
 
-private struct AppEditor: View {
+struct AppEditor: View {
     @Environment(AppModel.self) private var model
     @State var app: SignedApp
     let done: (SignedApp?) -> Void
     @State private var schemes: [String] = []
-    @State private var loadingSchemes = false
+    @State private var loading = false
+    /// Adresse GitHub du dossier du projet.
+    @State private var gitHub: String?
+    @State private var advanced = false
+
+    private var isNew: Bool { !model.config.apps.contains { $0.id == app.id } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(app.kind == .project ? "Projet Xcode" : "Fichier .ipa").font(.title3.bold())
+            Text(isNew ? "Installer \(app.name)" : app.name).font(.title3.bold())
             Form {
                 TextField("Nom affiché", text: $app.name)
-                LabeledContent("Fichier") {
-                    Text((app.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
-                }
-                if app.kind == .project {
-                    Picker("Schéma", selection: Binding(get: { app.scheme ?? "" }, set: { app.scheme = $0 })) {
-                        if loadingSchemes { Text("Lecture…").tag("") }
-                        ForEach(schemes, id: \.self) { Text($0).tag($0) }
-                    }
-                    Picker("Configuration", selection: $app.configuration) {
-                        Text("Release").tag("Release")
-                        Text("Debug").tag("Debug")
-                    }
-                    Toggle("Récupérer le code à jour avant de compiler (git pull)", isOn: $app.gitPull)
-                }
-                Picker("Équipe", selection: Binding(get: { app.teamID ?? "" }, set: { app.teamID = $0.isEmpty ? nil : $0 })) {
-                    if app.kind == .project { Text("Celle du projet").tag("") }
-                    ForEach(model.teams) { Text($0.label).tag($0.id) }
-                }
-                if model.teams.isEmpty {
-                    Text("Aucun certificat « Apple Development » : connecte ton identifiant Apple dans Xcode › Réglages › Comptes, puis ouvre un projet une fois.")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                if app.kind == .ipa {
-                    TextField("Dépôt GitHub (facultatif)", text: Binding(get: { app.source ?? "" },
-                                                                         set: { app.source = $0.isEmpty ? nil : $0 }),
-                              prompt: Text("github.com/auteur/depot"))
-                    Text("Le dernier .ipa publié dans ce dépôt est cherché toutes les 30 minutes et à chaque signature, puis installé tout seul.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if let s = app.source, GitHubIPA.parse(s) == nil {
-                        Text("Ce lien n'est pas un dépôt GitHub.").font(.caption).foregroundStyle(.orange)
-                    }
-                    TextField("Identifiant de bundle (facultatif)", text: Binding(get: { app.bundleIDOverride ?? "" },
-                                                                                set: { app.bundleIDOverride = $0.isEmpty ? nil : $0 }))
-                    Text("Laisse vide pour garder celui du .ipa. Un compte gratuit ne peut pas reprendre l'identifiant d'un autre développeur : mets-en un à toi, par exemple com.tonnom.appli. Les extensions (widgets…) du .ipa sont retirées.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                Section("Mises à jour") { updates }
                 Section("Appareils") {
                     if model.devices.isEmpty {
-                        Text("Aucun iPhone connu : voir l'onglet « Assistant ».").foregroundStyle(.secondary)
+                        Text("Aucun iPhone ou iPad connu : voir l'onglet « Assistant ».").foregroundStyle(.secondary)
                     }
                     Toggle("Tous les iPhone et iPad", isOn: Binding(get: { app.devices.isEmpty }, set: { all in
                         app.devices = all ? [] : model.devices.map(\.udid)
@@ -302,13 +305,21 @@ private struct AppEditor: View {
                         }
                     }
                 }
-                Toggle("Signer automatiquement cette appli", isOn: $app.enabled)
+                Section {
+                    Toggle("Renouveler automatiquement avant la fin des 7 jours", isOn: $app.enabled)
+                    if model.teams.isEmpty {
+                        Text("Aucun compte Apple trouvé : suis l'étape 2 de l'onglet « Assistant ».").font(.caption).foregroundStyle(.orange)
+                    }
+                }
+                Section {
+                    DisclosureGroup("Réglages avancés (rien à changer d'habitude)", isExpanded: $advanced) { advancedFields }
+                }
             }
             .formStyle(.grouped)
             HStack {
                 Spacer()
                 Button("Annuler") { done(nil) }.keyboardShortcut(.cancelAction)
-                Button("Enregistrer") { done(app) }
+                Button(isNew ? "Installer" : "Enregistrer") { done(app) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(app.name.isEmpty || (app.kind == .project && (app.scheme ?? "").isEmpty)
                               || (app.kind == .ipa && (app.teamID ?? "").isEmpty)
@@ -319,12 +330,66 @@ private struct AppEditor: View {
         .frame(width: 560, height: 600)
         .task {
             guard app.kind == .project else { return }
-            loadingSchemes = true
+            loading = true
             let path = app.path
-            let found = await Task.detached { Builder.schemes(of: path) }.value
+            let (address, found) = await Task.detached { (Builder.gitHubAddress(projectPath: path), Builder.schemes(of: path)) }.value
+            gitHub = address
+            if isNew, address != nil { app.gitPull = true }
             schemes = found
             if app.scheme == nil || !(found.contains(app.scheme!)) { app.scheme = found.first }
-            loadingSchemes = false
+            loading = false
+        }
+    }
+
+    @ViewBuilder private var updates: some View {
+        if app.kind == .ipa {
+            TextField("Lien GitHub", text: Binding(get: { app.source ?? "" }, set: { app.source = $0.isEmpty ? nil : $0 }),
+                      prompt: Text("github.com/auteur/appli"))
+            if let s = app.source, GitHubIPA.parse(s) == nil {
+                Text("Ce lien n'est pas une page GitHub.").font(.caption).foregroundStyle(.orange)
+            } else {
+                Text(app.source == nil
+                     ? "Sans lien, l'appli reste à cette version. Colle l'adresse de sa page GitHub pour qu'elle se mette à jour toute seule."
+                     : "Chaque nouvelle version publiée sur cette page s'installe toute seule.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        } else if loading {
+            Text("Lecture du projet…").foregroundStyle(.secondary)
+        } else if let gitHub {
+            LabeledContent("Lien GitHub") { Text(gitHub).textSelection(.enabled) }
+            Toggle("Installer les nouvelles versions toutes seules", isOn: $app.gitPull)
+            Text("Le lien vient du dossier du projet, il n'y a rien à coller.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text("Ce dossier n'est pas relié à GitHub : c'est le code présent sur ce Mac qui est installé.")
+                .font(.caption).foregroundStyle(.secondary)
+            // Un dépôt git hébergé ailleurs peut être suivi aussi
+            if app.gitPull { Toggle("Récupérer le code à jour (git pull)", isOn: $app.gitPull) }
+        }
+    }
+
+    @ViewBuilder private var advancedFields: some View {
+        LabeledContent("Fichier") {
+            Text((app.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+        }
+        if app.kind == .project {
+            Picker("Schéma", selection: Binding(get: { app.scheme ?? "" }, set: { app.scheme = $0 })) {
+                if loading { Text("Lecture…").tag("") }
+                ForEach(schemes, id: \.self) { Text($0).tag($0) }
+            }
+            Picker("Configuration", selection: $app.configuration) {
+                Text("Release").tag("Release")
+                Text("Debug").tag("Debug")
+            }
+        }
+        Picker("Compte Apple (équipe)", selection: Binding(get: { app.teamID ?? "" }, set: { app.teamID = $0.isEmpty ? nil : $0 })) {
+            if app.kind == .project { Text("Celle du projet").tag("") }
+            ForEach(model.teams) { Text($0.label).tag($0.id) }
+        }
+        if app.kind == .ipa {
+            TextField("Identifiant de l'appli", text: Binding(get: { app.bundleIDOverride ?? "" },
+                                                              set: { app.bundleIDOverride = $0.isEmpty ? nil : $0 }))
+            Text("Rempli tout seul. Le changer installerait une deuxième copie de l'appli. Les extensions (widgets…) du .ipa sont retirées.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

@@ -87,6 +87,23 @@ enum Builder {
         log(r.ok ? "Code à jour (git pull)." : "git pull impossible, compilation du code actuel : \(r.tail(2))")
     }
 
+    /// Adresse GitHub suivie par le dossier du projet (« github.com/auteur/depot »), nil s'il n'en suit aucune.
+    static func gitHubAddress(projectPath: String) -> String? {
+        let dir = URL(fileURLWithPath: (projectPath as NSString).expandingTildeInPath).deletingLastPathComponent().path
+        guard Shell.run("/usr/bin/git", ["-C", dir, "rev-parse", "@{u}"], timeout: 15).ok else { return nil }
+        let r = Shell.run("/usr/bin/git", ["-C", dir, "remote", "get-url", "origin"], timeout: 15)
+        return r.ok ? gitHubAddress(remote: r.output) : nil
+    }
+
+    static func gitHubAddress(remote: String) -> String? {
+        let t = remote.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Sans ce qui précède « github.com » : l'adresse peut contenir un mot de passe
+        guard let r = t.range(of: "github.com") else { return nil }
+        let path = t[r.upperBound...].drop { $0 == ":" || $0 == "/" }
+        guard let s = GitHubIPA.parse(String(path)) else { return nil }
+        return "github.com/\(s.repo)"
+    }
+
     /// Dernière version publiée du code (commit de la branche suivie, après `git fetch`), nil si pas un dépôt git.
     static func remoteHead(projectPath: String) -> String? {
         let dir = URL(fileURLWithPath: (projectPath as NSString).expandingTildeInPath).deletingLastPathComponent().path

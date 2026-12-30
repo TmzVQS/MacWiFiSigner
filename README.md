@@ -21,7 +21,7 @@ l'appli est signée de nouveau pour 7 jours et réinstallée. Les données de l'
 |---|---|
 | 🔨 **Projets Xcode** | Ajoute le `.xcodeproj` ou `.xcworkspace` de ton appli, choisis le schéma : c'est Xcode qui compile et renouvelle le profil (`-allowProvisioningUpdates`). |
 | 📦 **Fichiers .ipa** | Re-signe un `.ipa` avec ton compte (un petit projet « coquille » fait créer le profil par Xcode). L'assistant lui donne un identifiant à toi ; extensions retirées. Si l'appli est déjà suivie depuis son projet Xcode, c'est le projet qui est installé : jamais deux fois la même appli. |
-| 🔄 **Suivi GitHub** | **Applis › Ajouter depuis GitHub…** : donne un dépôt public, son dernier `.ipa` est installé, puis chaque nouvelle version arrive toute seule (vérifié toutes les 30 min, ou avec le bouton ↻). |
+| 🔄 **Suivi GitHub** | Colle le lien GitHub d'une appli (dépôt public) : son dernier `.ipa` est installé, puis chaque nouvelle version arrive toute seule (vérifié toutes les 30 min, ou avec le bouton ↻). |
 | 📶 **Par le Wi-Fi** | Installation avec `devicectl`, sans câble (après un premier jumelage par câble). Option « seulement par le Wi-Fi ». |
 | 🆕 **Mises à jour** | Avec « git pull », chaque nouvelle version du code publiée sur GitHub est installée dans la demi-heure, sans attendre le renouvellement. |
 | ⏰ **Automatique** | Un agent launchd vérifie toutes les 30 min et à l'ouverture de session. Réglable : re-signer tous les 1 à 6 jours (3 par défaut). |
@@ -45,13 +45,21 @@ Ouvre l'appli : l'**assistant** montre quoi faire, et chaque étape passe au ver
 1. **Xcode** : un bouton l'ouvre dans l'App Store s'il manque.
 2. **Ton compte Apple** : connecte-le dans Xcode (un compte gratuit suffit). C'est la seule chose à saisir.
 3. **Ton iPhone** : branche-le une fois, touche « Se fier à cet ordinateur » et active le mode développeur.
-4. **L'appli** : glisse le `.ipa` reçu dans la fenêtre, ou double-clique dessus.
+4. **L'appli** : colle son lien GitHub, ou glisse le `.ipa` reçu dans la fenêtre.
 
 Le reste est automatique : identifiant, signature, installation, puis renouvellement par le Wi-Fi. Au premier
 lancement, si l'iPhone refuse d'ouvrir l'appli : **Réglages › Général › VPN et gestion de l'appareil › Faire
 confiance**.
 
-Pour ton propre projet Xcode : onglet **Applis › Ajouter un projet Xcode…**.
+## Ajouter une appli
+
+Onglet **Applis › Ajouter une appli…**. Tout est aussi expliqué dans l'onglet **Aide**.
+
+| Tu as… | Ce que tu fais | Mises à jour |
+|---|---|---|
+| 🔗 **Un lien GitHub** (le plus simple) | Colle l'adresse de la page (`github.com/auteur/appli`). L'auteur doit y publier un `.ipa`. | Toutes seules |
+| 📦 **Un fichier `.ipa`** | Choisis le fichier. | Non, sauf si tu colles son lien GitHub dans **Modifier** |
+| 🔨 **Un projet Xcode** | Choisis le `.xcodeproj` dans son dossier. | Toutes seules si le dossier a été récupéré avec `git clone` (pas en `.zip`) |
 
 **Tous les combien ?** Signer est gratuit et chaque signature repart pour 7 jours. Tous les 3 jours laisse de la marge
 si le Mac est éteint ; tous les jours marche aussi, mais l'appli se ferme à chaque réinstallation.

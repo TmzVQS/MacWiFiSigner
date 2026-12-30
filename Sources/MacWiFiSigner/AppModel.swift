@@ -219,31 +219,81 @@ final class AppModel {
             app.path = GitHubIPA.file(app.id).path
             app.source = link.trimmingCharacters(in: .whitespacesAndNewlines)
             _ = try GitHubIPA.refresh(app)
-            guard let info = Builder.ipaInfo(GitHubIPA.file(app.id)) else { throw GitHubIPA.Failure.unreadable }
-            if let project = Builder.trackedProject(bundleID: info.bundleID, config: config, state: state) {
+            do {
+                let ready = try Self.prepared(app, config: config, state: state, team: team)
+                if ready.id != app.id { GitHubIPA.delete(app.id) }
+                return ready
+            } catch {
                 GitHubIPA.delete(app.id)
-                throw AlreadyTracked(name: project.name)
+                throw error
             }
-            // Déjà suivie comme simple fichier : c'est elle qui se mettra à jour, sans deuxième ligne
-            if var known = config.apps.first(where: {
-                $0.kind == .ipa && Builder.ipaInfo(URL(fileURLWithPath: GitHubIPA.current($0).path))?.bundleID == info.bundleID
-            }) {
-                GitHubIPA.delete(app.id)
-                known.source = app.source
-                return known
-            }
-            app.name = info.name
-            app.teamID = team
-            if let team {
-                app.bundleIDOverride = ProfileCache.owns(bundleID: info.bundleID, team: team)
-                    ? info.bundleID : Builder.personalBundleID(info.bundleID, team: team)
-            }
-            return app
         }.value
+    }
+
+    /// La même chose pour un fichier .ipa choisi sur ce Mac.
+    func appFromFile(_ url: URL) async throws -> SignedApp {
+        let config = config, state = state, team = teams.first?.id
+        return try await Task.detached {
+            try Self.prepared(SignedApp(name: "", kind: .ipa, path: url.path), config: config, state: state, team: team)
+        }.value
+    }
+
+    /// Nom, équipe et identifiant remplis d'après le .ipa. Une appli déjà dans la liste garde sa ligne.
+    nonisolated static func prepared(_ new: SignedApp, config: Config, state: State, team: String?) throws -> SignedApp {
+        guard let info = Builder.ipaInfo(URL(fileURLWithPath: new.path)) else { throw GitHubIPA.Failure.unreadable }
+        if let project = Builder.trackedProject(bundleID: info.bundleID, config: config, state: state) {
+            throw AlreadyTracked(name: project.name, projectID: project.id)
+        }
+        if var known = config.apps.first(where: {
+            $0.kind == .ipa && Builder.ipaInfo(URL(fileURLWithPath: GitHubIPA.current($0).path))?.bundleID == info.bundleID
+        }) {
+            if new.source != nil { known.source = new.source } else { known.path = new.path }
+            return known
+        }
+        var app = new
+        app.name = info.name
+        app.teamID = team
+        if let team {
+            app.bundleIDOverride = ProfileCache.owns(bundleID: info.bundleID, team: team)
+                ? info.bundleID : Builder.personalBundleID(info.bundleID, team: team)
+        }
+        return app
+    }
+
+    /// Une appli qu'on vient d'ajouter s'installe tout de suite, puis se renouvelle toute seule.
+    func addAndInstall(_ app: SignedApp) {
+        let first = config.apps.isEmpty
+        upsert(app)
+        run(force: [app.id]) { outcome in
+            if first, !outcome.signed.isEmpty, !self.agentInstalled { self.setAgent(true) }
+        }
+    }
+
+    /// Assistant : l'appli vient d'un lien GitHub, elle s'installe dès que les étapes sont vertes.
+    func setupFromGitHub(_ link: String) async {
+        setupError = nil
+        setupNote = nil
+        do {
+            var app = try await appFromGitHub(link)
+            // L'équipe (et l'identifiant qui en dépend) est celle choisie à l'étape 2
+            if !config.apps.contains(where: { $0.id == app.id }) { app.teamID = nil; app.bundleIDOverride = nil }
+            app.enabled = true
+            upsert(app)
+            setupAppID = app.id
+        } catch let known as AlreadyTracked {
+            setupNote = "\(known.name) est déjà suivie depuis son projet Xcode : c'est elle qui est installée, pour ne pas avoir l'appli en double."
+            setupAppID = known.projectID
+        } catch {
+            setupError = error.localizedDescription
+            return
+        }
+        installWhenReady = true
+        await refreshSetup()
     }
 
     struct AlreadyTracked: LocalizedError {
         let name: String
+        var projectID: UUID?
         var errorDescription: String? {
             "\(name) est déjà suivie depuis son projet Xcode, qui se met à jour tout seul. Pour l'ajouter à un autre appareil : « Modifier » sur sa ligne."
         }

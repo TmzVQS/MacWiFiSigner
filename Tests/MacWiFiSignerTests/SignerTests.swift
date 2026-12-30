@@ -276,6 +276,13 @@ final class GitHubTests: XCTestCase {
         XCTAssertNil(GitHubIPA.pick(Data("{}".utf8), asset: nil))
     }
 
+    func testProjectAddress() {
+        for r in ["https://github.com/a/b.git\n", "git@github.com:a/b.git", "https://x:secret@github.com/a/b"] {
+            XCTAssertEqual(Builder.gitHubAddress(remote: r), "github.com/a/b", r)
+        }
+        XCTAssertNil(Builder.gitHubAddress(remote: "https://exemple.com/a/b.git"))
+    }
+
     func testSourceIsSaved() throws {
         var a = SignedApp(name: "a", kind: .ipa, path: "/x")
         XCTAssertFalse(a.followsUpdates)

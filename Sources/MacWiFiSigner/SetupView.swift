@@ -20,10 +20,9 @@ struct SetupView: View {
                 app
                 finish
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(4)
+            .page()
         }
-        .overlay { if dropping { RoundedRectangle(cornerRadius: 10).stroke(.tint, lineWidth: 3) } }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: 20).stroke(.tint, lineWidth: 3).padding(8) } }
         .dropDestination(for: URL.self) { urls, _ in
             guard let ipa = urls.first(where: { $0.pathExtension.lowercased() == "ipa" }) else { return false }
             model.importIPA(ipa)
@@ -71,7 +70,7 @@ struct SetupView: View {
     }
 
     private var phone: some View {
-        Step(3, "Ton iPhone", done: model.setupDeviceReady) {
+        Step(3, "Ton iPhone ou iPad", done: model.setupDeviceReady) {
             if let d = model.setupDevice {
                 if !d.paired {
                     Text("\(d.name) est branché. Déverrouille-le, touche « Se fier » et tape ton code.")
@@ -83,8 +82,7 @@ struct SetupView: View {
                     Text("\(d.name) est prêt (\(d.overWiFi ? "en Wi-Fi" : "par câble ; ensuite, plus besoin du câble")).")
                 }
                 if model.devices.count > 1 {
-                    @Bindable var model = model
-                    Picker("Installer sur", selection: $model.setupDeviceID) {
+                    Picker("Installer sur", selection: Binding(get: { model.setupDevice?.udid }, set: { model.setupDeviceID = $0 })) {
                         ForEach(model.devices) { Text($0.name).tag(Optional($0.udid)) }
                     }.frame(maxWidth: 420)
                 }
@@ -97,7 +95,7 @@ struct SetupView: View {
     private var app: some View {
         Step(4, "L'appli à installer", done: model.setupInstalled) {
             if let a = model.setupApp {
-                Text(model.setupInstalled ? "\(a.name) est sur ton iPhone." : model.busy ? "\(a.name) : signature et installation…" : "\(a.name) est choisie. L'installation démarre toute seule quand les étapes 1 à 3 sont vertes.")
+                Text(model.setupInstalled ? "\(a.name) est installée." : model.busy ? "\(a.name) : signature et installation…" : "\(a.name) est choisie. L'installation démarre toute seule quand les étapes 1 à 3 sont vertes.")
                 if let note = model.setupNote { Text(note).font(.callout).foregroundStyle(.secondary) }
                 if model.busy { ProgressView().controlSize(.small) }
                 if let e = model.setupError, !model.busy {
@@ -110,10 +108,10 @@ struct SetupView: View {
             HStack {
                 TextField(model.setupApp == nil ? "github.com/auteur/appli" : "Une autre appli : github.com/auteur/appli", text: $link)
                     .textFieldStyle(.roundedBorder).frame(maxWidth: 320).onSubmit(fromGitHub)
-                Button("Installer", action: fromGitHub).disabled(GitHubIPA.parse(link) == nil)
+                Button("Installer", action: fromGitHub).glassButton(prominent: true).disabled(GitHubIPA.parse(link) == nil)
                 if searching { ProgressView().controlSize(.small) }
                 Text("ou").foregroundStyle(.secondary)
-                Button("Choisir un fichier .ipa…") { pick() }
+                Button("Choisir un fichier .ipa…") { pick() }.glassButton()
             }
             .disabled(model.busy || searching)
             if model.setupApp == nil, let e = model.setupError { Text(e).font(.callout).foregroundStyle(.orange) }
@@ -174,8 +172,8 @@ private struct Step<Content: View>: View {
     }
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: done ? "checkmark.circle.fill" : "\(number).circle")
-                .font(.title2).foregroundStyle(done ? Color.green : .accentColor).frame(width: 28)
+            Badge(symbol: done ? "checkmark" : "\(number)", color: done ? .green : .accentColor)
+                .accessibilityHidden(false)
                 .accessibilityLabel(done ? "Étape \(number) faite" : "Étape \(number)")
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.headline)
@@ -183,7 +181,6 @@ private struct Step<Content: View>: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        .card()
     }
 }

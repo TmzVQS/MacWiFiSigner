@@ -25,6 +25,8 @@ git config user.email "309474935+TmzVQS@users.noreply.github.com"
 - Données : `~/Library/Application Support/Mac Wi-Fi Signer/` (config.json, state.json, journal.txt, builds/).
 - `.ipa` suivi sur GitHub (`GitHubIPA.swift`) : téléchargé dans `ipa/<id>.ipa` avec une fiche `.json` ; l'empreinte du fichier
   sert de version (un .ipa peut être remplacé dans une release sans changer de numéro).
+- Habillage dans `Style.swift` : verre (`glassButton`, `glassPanel`) réservé aux commandes et au panneau d'état, avec repli
+  avant macOS 26 ; contenu dans `.card()`. Une page = un cas de `Page` (ContentView).
 - Tests : `Tests/run-unit.sh`.
 - Xcode réutilise un profil tant qu'il est valide : recompiler ne prolonge rien. `ProfileCache.setAside` met le
   profil de côté avant un renouvellement (et le remet si la compilation échoue).

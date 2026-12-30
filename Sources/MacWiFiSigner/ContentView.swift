@@ -2,70 +2,105 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Les pages de la barre latérale. Les numéros sont ceux de `AppModel.tab`.
+enum Page: Int, CaseIterable, Identifiable {
+    case apps = 0, devices = 1, setup = 4, help = 5, log = 3, settings = 2
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .apps: "Applis"
+        case .devices: "Appareils"
+        case .setup: "Assistant"
+        case .help: "Aide"
+        case .log: "Journal"
+        case .settings: "Réglages"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .apps: "square.grid.2x2"
+        case .devices: "ipad.and.iphone"
+        case .setup: "wand.and.stars"
+        case .help: "questionmark.circle"
+        case .log: "list.bullet.rectangle"
+        case .settings: "gearshape"
+        }
+    }
+}
+
 struct ContentView: View {
     @Environment(AppModel.self) private var model
     @State private var editing: SignedApp?
+    @State private var adding = false
+    @State private var found: SignedApp?
 
     var body: some View {
-        @Bindable var model = model
-        VStack(spacing: 0) {
-            header
-            if !model.accountConnected, !model.config.apps.isEmpty {
-                HStack {
-                    Label("Aucun compte Apple connecté dans Xcode : les applis ne pourront plus être prolongées.", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Spacer()
-                    Button("Voir comment faire") { model.tab = 4 }
-                }
-                .padding(.horizontal, 16).padding(.bottom, 10)
+        NavigationSplitView {
+            List(selection: Binding<Int?>(get: { model.tab }, set: { if let t = $0 { model.tab = t } })) {
+                Section { rows([.apps, .devices]) }
+                Section("Démarrer") { rows([.setup, .help]) }
+                Section("Suivi") { rows([.log, .settings]) }
             }
-            Divider()
-            TabView(selection: $model.tab) {
-                SetupView().tabItem { Text("Assistant") }.tag(4)
-                AppsTab(editing: $editing).tabItem { Text("Applis") }.tag(0)
-                DevicesTab().tabItem { Text("Appareils") }.tag(1)
-                SettingsTab().tabItem { Text("Réglages") }.tag(2)
-                LogTab().tabItem { Text("Journal") }.tag(3)
-                HelpTab().tabItem { Text("Aide") }.tag(5)
-            }
-            .padding(12)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 260)
+        } detail: {
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { Backdrop() }
+                .navigationTitle((Page(rawValue: model.tab) ?? .apps).title)
+                .toolbar { toolbar }
         }
         .onOpenURL { url in
             if url.pathExtension.lowercased() == "ipa" { model.importIPA(url) }
         }
+        .sheet(isPresented: $adding, onDismiss: { editing = found; found = nil }) {
+            AddSheet { found = $0; adding = false }.environment(model)
+        }
         .sheet(item: $editing) { app in
             AppEditor(app: app) { saved in
-                if let saved { model.config.apps.contains { $0.id == saved.id } ? model.upsert(saved) : model.addAndInstall(saved) } else if !model.config.apps.contains(where: { $0.id == app.id }) { GitHubIPA.delete(app.id) }
+                let known = model.config.apps.contains { $0.id == app.id }
+                if let saved {
+                    if known { model.upsert(saved) } else { model.addAndInstall(saved) }
+                } else if !known {
+                    GitHubIPA.delete(app.id)
+                }
                 editing = nil
             }
             .environment(model)
         }
     }
 
-    private var header: some View {
-        @Bindable var model = model
-        return HStack(spacing: 14) {
-            Image(systemName: "checkmark.seal.fill").font(.system(size: 30)).foregroundStyle(.tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Mac Wi-Fi Signer").font(.title2.bold())
-                Text(model.nextExpiryText).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle("Signer automatiquement", isOn: Binding(get: { model.agentInstalled }, set: { model.setAgent($0) }))
-                .toggleStyle(.switch)
-                .help("Un agent launchd vérifie toutes les 30 minutes, et à l'ouverture de session, s'il faut re-signer une appli.")
-            Button {
-                model.run(force: [])
-            } label: {
-                if model.busy { ProgressView().controlSize(.small) } else { Text("Vérifier maintenant") }
-            }
-            .disabled(model.busy)
+    private func rows(_ pages: [Page]) -> some View {
+        ForEach(pages) { Label($0.title, systemImage: $0.symbol).tag($0.rawValue) }
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch Page(rawValue: model.tab) ?? .apps {
+        case .apps: AppsTab(editing: $editing, adding: $adding)
+        case .devices: DevicesTab()
+        case .setup: SetupView()
+        case .help: HelpTab()
+        case .log: LogTab()
+        case .settings: SettingsTab()
         }
-        .padding(16)
-        .overlay(alignment: .bottomLeading) {
-            if let e = model.agentError {
-                Text(e).font(.caption).foregroundStyle(.red).padding(.leading, 16).padding(.bottom, 2)
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        // Les mêmes boutons sur toutes les pages : sinon la barre change de hauteur et le contenu saute
+        ToolbarItem(placement: .primaryAction) {
+            if model.tab == Page.devices.rawValue {
+                Button { model.refreshDevices() } label: { Label("Actualiser", systemImage: "arrow.clockwise") }
+                    .disabled(model.loadingDevices)
+                    .help("Chercher de nouveau les appareils")
+            } else {
+                Button { model.run(force: []) } label: { Label("Tout vérifier", systemImage: "arrow.clockwise") }
+                    .disabled(model.busy)
+                    .help("Chercher les nouvelles versions et renouveler ce qui doit l'être")
             }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button { adding = true } label: { Label("Ajouter une appli", systemImage: "plus") }
+                .help("Ajouter une appli")
         }
     }
 }
@@ -75,54 +110,88 @@ struct ContentView: View {
 private struct AppsTab: View {
     @Environment(AppModel.self) private var model
     @Binding var editing: SignedApp?
-    @State private var adding = false
-    @State private var found: SignedApp?
+    @Binding var adding: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Button { adding = true } label: { Label("Ajouter une appli…", systemImage: "plus") }
-                Spacer()
-                Button { model.tab = 5 } label: { Label("Comment ça marche ?", systemImage: "questionmark.circle") }
+        if model.config.apps.isEmpty {
+            ContentUnavailableView {
+                Label("Aucune appli", systemImage: "square.grid.2x2")
+            } description: {
+                Text("Colle le lien GitHub d'une appli, ou choisis son fichier. Elle sera ensuite renouvelée toute seule.")
+            } actions: {
+                Button("Ajouter une appli…") { adding = true }.glassButton(prominent: true).controlSize(.large)
+                Button("Comment ça marche ?") { model.tab = Page.help.rawValue }.buttonStyle(.link)
             }
-            .sheet(isPresented: $adding, onDismiss: { editing = found; found = nil }) {
-                AddSheet { found = $0; adding = false }.environment(model)
-            }
-            if model.config.apps.isEmpty {
-                ContentUnavailableView("Aucune appli",
-                                       systemImage: "iphone.gen3",
-                                       description: Text("Clique sur « Ajouter une appli… » et colle son lien GitHub, ou choisis son fichier. Elle sera ensuite renouvelée toute seule."))
-            } else {
-                List {
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    StatusPanel()
                     ForEach(DeviceFamily.allCases) { family in
                         let apps = model.apps(in: family)
                         if !apps.isEmpty {
-                            Section {
-                                // La même appli peut être dans les deux parties : sans identité propre, la liste confondrait ses lignes
-                                ForEach(apps.map { FamilyApp(app: $0, family: family) }) { row in
-                                    AppRow(app: row.app, family: family, editing: $editing)
+                            VStack(alignment: .leading, spacing: 12) {
+                                Label(family.rawValue, systemImage: family.symbol).font(.title2.bold())
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .top)], spacing: 14) {
+                                    // La même appli peut être dans les deux parties : chaque carte a sa propre identité
+                                    ForEach(apps.map { FamilyApp(app: $0, family: family) }) { item in
+                                        AppCard(app: item.app, family: family, editing: $editing)
+                                    }
                                 }
-                            } header: {
-                                Label("\(family.rawValue) · \(apps.count) appli\(apps.count > 1 ? "s" : "")", systemImage: family.symbol)
-                                    .font(.title3.bold()).foregroundStyle(.primary).padding(.vertical, 4)
                             }
                         }
                     }
                 }
-                .listStyle(.inset(alternatesRowBackgrounds: true))
-            }
-            if !model.liveLog.isEmpty {
-                ScrollView {
-                    Text(model.liveLog.suffix(30).joined(separator: "\n"))
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .frame(height: 120)
-                .padding(6)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+                .page(maxWidth: 1100)
             }
         }
+    }
+}
+
+/// En haut de l'onglet : tout va bien, ou ce qu'il y a à faire.
+private struct StatusPanel: View {
+    @Environment(AppModel.self) private var model
+
+    private var failure: String? { model.busy ? nil : model.liveLog.last { $0.contains("✗") } }
+    private var expired: Bool { model.state.records.contains { $0.expiresAt < Date() } }
+    private var color: Color { failure != nil || expired || !model.accountConnected ? .orange : .accentColor }
+
+    var body: some View {
+        HStack(spacing: 16) {
+            if model.busy {
+                ProgressView().controlSize(.large).frame(width: 46, height: 46)
+            } else {
+                Image(systemName: color == .orange ? "exclamationmark.triangle.fill" : "checkmark.seal.fill")
+                    .font(.system(size: 38)).symbolRenderingMode(.hierarchical).foregroundStyle(color)
+                    .frame(width: 46, height: 46)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.title3.bold())
+                Text(detail).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
+                if failure != nil { Button("Voir le journal") { model.tab = Page.log.rawValue }.buttonStyle(.link) }
+                if !model.accountConnected { Button("Voir comment faire") { model.tab = Page.setup.rawValue }.buttonStyle(.link) }
+                if let e = model.agentError { Text(e).font(.caption).foregroundStyle(.red) }
+            }
+            Spacer(minLength: 12)
+            Toggle("Automatique", isOn: Binding(get: { model.agentInstalled }, set: { model.setAgent($0) }))
+                .toggleStyle(.switch)
+                .help("Vérifie toutes les 30 minutes, même fenêtre fermée, s'il faut renouveler ou mettre à jour une appli.")
+        }
+        .padding(18)
+        .glassPanel(tint: color)
+    }
+
+    private var title: String {
+        if model.busy { return "Signature en cours…" }
+        if !model.accountConnected { return "Compte Apple déconnecté" }
+        if failure != nil { return "Une appli n'a pas pu être installée" }
+        if expired { return "Une appli a expiré" }
+        return model.agentInstalled ? "Tout est en ordre" : "Renouvellement automatique coupé"
+    }
+
+    private var detail: String {
+        if model.busy { return model.liveLog.last?.trimmingCharacters(in: .whitespaces) ?? "Recherche des appareils…" }
+        if !model.accountConnected { return "Reconnecte-le dans Xcode, sinon les applis ne pourront plus être prolongées." }
+        return failure ?? model.nextExpiryText
     }
 }
 
@@ -131,54 +200,65 @@ private struct FamilyApp: Identifiable {
     var id: String { "\(family.rawValue)-\(app.id)" }
 }
 
-private struct AppRow: View {
+private struct AppCard: View {
     @Environment(AppModel.self) private var model
     let app: SignedApp
     let family: DeviceFamily
     @Binding var editing: SignedApp?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: app.kind == .project ? "hammer.fill" : "shippingbox.fill")
-                .font(.title2).foregroundStyle(app.enabled ? Color.accentColor : .secondary).frame(width: 28)
-                .help(app.kind == .project ? "Compilée depuis son projet Xcode : les nouvelles versions peuvent arriver toutes seules"
-                                           : "Installée depuis un fichier .ipa : pour la mettre à jour, colle son lien GitHub dans « Modifier »")
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Text(app.name).font(.headline)
-                    if !app.enabled { Text("en pause").font(.caption).foregroundStyle(.secondary) }
+        let targets = model.targets(app, in: family)
+        let records = model.records(for: app).filter { targets.contains($0.deviceUDID) }
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                AppIconView(app: app, installedAt: records.map(\.installedAt).max())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(app.name).font(.title3.weight(.semibold)).lineLimit(1)
+                    Label(app.followsUpdates ? "Mises à jour automatiques" : "Pas de mise à jour auto",
+                          systemImage: app.followsUpdates ? "arrow.triangle.2.circlepath" : "pin")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .help(kindText)
+                    if !app.enabled { Label("En pause", systemImage: "pause.circle.fill").font(.caption).foregroundStyle(.orange) }
                 }
-                Text(kindText).font(.caption).foregroundStyle(.secondary)
-                    .help(app.source ?? (app.path as NSString).abbreviatingWithTildeInPath)
-                let targets = model.targets(app, in: family)
-                let records = model.records(for: app).filter { targets.contains($0.deviceUDID) }
-                if records.isEmpty {
-                    Text("Pas encore installée par Mac Wi-Fi Signer").font(.caption).foregroundStyle(.orange)
-                }
-                ForEach(records, id: \.deviceUDID) { r in
-                    let left = r.expiresAt.timeIntervalSinceNow
-                    Label(left > 0 ? "\(r.deviceName) : valable encore \(Format.duration(left))" : "\(r.deviceName) : expirée",
-                          systemImage: left > 24 * 3600 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(left > 24 * 3600 ? Color.green : .orange)
+                Spacer(minLength: 0)
+            }
+            Divider()
+            if records.isEmpty {
+                Label("Pas encore installée", systemImage: "clock").font(.callout).foregroundStyle(.orange).frame(minHeight: 38)
+            }
+            ForEach(records, id: \.deviceUDID) { r in
+                let left = r.expiresAt.timeIntervalSinceNow
+                HStack(spacing: 10) {
+                    DaysRing(remaining: left)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(r.deviceName).font(.callout.weight(.medium)).lineLimit(1)
+                        Text(left > 0 ? "Valable encore \(Format.duration(left))" : "Signature expirée")
+                            .font(.caption).foregroundStyle(left > 24 * 3600 ? Color.secondary : .orange)
+                    }
                 }
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 6) {
-                Button("Signer maintenant") { model.run(force: [app.id], only: model.targets(app, in: family)) }.disabled(model.busy)
-                HStack {
+            HStack {
+                Button { model.run(force: [app.id], only: targets) } label: { Text("Signer maintenant").padding(.horizontal, 4) }
+                    .glassButton().disabled(model.busy)
+                    .help("Réinstaller l'appli tout de suite, pour 7 jours de plus")
+                Spacer()
+                Button("Modifier") { editing = app }.glassButton()
+                Menu {
                     if app.followsUpdates {
-                        Button { model.run(force: [], among: [app.id]) } label: { Image(systemName: "arrow.clockwise") }
+                        Button("Chercher une nouvelle version", systemImage: "arrow.clockwise") { model.run(force: [], among: [app.id]) }
                             .disabled(model.busy)
-                            .help("Chercher une nouvelle version maintenant, et l'installer s'il y en a une")
+                        Divider()
                     }
-                    Button("Modifier") { editing = app }
-                    Button(role: .destructive) { model.remove(app, from: family) } label: { Image(systemName: "trash") }
-                        .help("Retirer de cette liste (l'appli reste sur l'\(family.rawValue) jusqu'à la fin de sa signature)")
+                    Button("Retirer de la liste \(family.rawValue)", systemImage: "trash", role: .destructive) { model.remove(app, from: family) }
+                } label: {
+                    Image(systemName: "ellipsis")
                 }
+                .menuStyle(.button).menuIndicator(.hidden).glassButton().fixedSize()
+                .help("Autres actions")
+                .accessibilityLabel("Autres actions")
             }
         }
-        .padding(.vertical, 4)
+        .card()
     }
 
     private var kindText: String {
@@ -199,27 +279,27 @@ struct AddSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Ajouter une appli").font(.title3.bold())
+            Text("Ajouter une appli").font(.title2.bold())
             choice("link", "Un lien GitHub (le plus simple)",
                    "Colle l'adresse de la page GitHub de l'appli. Elle s'installe, puis se met à jour toute seule.") {
                 HStack {
                     TextField("github.com/auteur/appli", text: $link).textFieldStyle(.roundedBorder).onSubmit(search)
-                    Button("Continuer", action: search).keyboardShortcut(.defaultAction).disabled(GitHubIPA.parse(link) == nil)
+                    Button("Continuer", action: search).glassButton(prominent: true).keyboardShortcut(.defaultAction).disabled(GitHubIPA.parse(link) == nil)
                 }
             }
             choice("shippingbox.fill", "Un fichier .ipa",
                    "Le fichier d'une appli, reçu ou téléchargé. Il ne se met pas à jour tout seul.") {
-                Button("Choisir le fichier…") { pick(project: false) }
+                Button("Choisir le fichier…") { pick(project: false) }.glassButton()
             }
             choice("hammer.fill", "Un projet Xcode sur ce Mac",
                    "Le code d'une appli. Si son dossier vient de GitHub (récupéré avec git), les nouvelles versions arrivent toutes seules.") {
-                Button("Choisir le projet…") { pick(project: true) }
+                Button("Choisir le projet…") { pick(project: true) }.glassButton()
             }
             if let error { Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 if searching { ProgressView().controlSize(.small); Text("Lecture de l'appli…").foregroundStyle(.secondary) }
                 Spacer()
-                Button("Annuler") { done(nil) }.keyboardShortcut(.cancelAction)
+                Button("Annuler") { done(nil) }.glassButton().keyboardShortcut(.cancelAction)
             }
         }
         .disabled(searching)
@@ -229,7 +309,7 @@ struct AddSheet: View {
 
     private func choice(_ symbol: String, _ title: String, _ text: String, @ViewBuilder action: () -> some View) -> some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(.tint).frame(width: 28)
+            Badge(symbol: symbol)
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.headline)
                 Text(text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -237,8 +317,7 @@ struct AddSheet: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+        .card(padding: 14)
     }
 
     private func search() {
@@ -286,13 +365,16 @@ struct AppEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(isNew ? "Installer \(app.name)" : app.name).font(.title3.bold())
+            HStack(spacing: 14) {
+                AppIconView(app: app, installedAt: nil, size: 48)
+                Text(isNew ? "Installer \(app.name)" : app.name).font(.title2.bold())
+            }
             Form {
                 TextField("Nom affiché", text: $app.name)
                 Section("Mises à jour") { updates }
                 Section("Appareils") {
                     if model.devices.isEmpty {
-                        Text("Aucun iPhone ou iPad connu : voir l'onglet « Assistant ».").foregroundStyle(.secondary)
+                        Text("Aucun iPhone ou iPad connu : voir la page « Assistant ».").foregroundStyle(.secondary)
                     }
                     Toggle("Tous les iPhone et iPad", isOn: Binding(get: { app.devices.isEmpty }, set: { all in
                         app.devices = all ? [] : model.devices.map(\.udid)
@@ -308,18 +390,19 @@ struct AppEditor: View {
                 Section {
                     Toggle("Renouveler automatiquement avant la fin des 7 jours", isOn: $app.enabled)
                     if model.teams.isEmpty {
-                        Text("Aucun compte Apple trouvé : suis l'étape 2 de l'onglet « Assistant ».").font(.caption).foregroundStyle(.orange)
+                        Text("Aucun compte Apple trouvé : suis l'étape 2 de la page « Assistant ».").font(.caption).foregroundStyle(.orange)
                     }
                 }
                 Section {
                     DisclosureGroup("Réglages avancés (rien à changer d'habitude)", isExpanded: $advanced) { advancedFields }
                 }
             }
-            .formStyle(.grouped)
+            .formStyle(.grouped).scrollContentBackground(.hidden)
             HStack {
                 Spacer()
-                Button("Annuler") { done(nil) }.keyboardShortcut(.cancelAction)
+                Button("Annuler") { done(nil) }.glassButton().keyboardShortcut(.cancelAction)
                 Button(isNew ? "Installer" : "Enregistrer") { done(app) }
+                    .glassButton(prominent: true)
                     .keyboardShortcut(.defaultAction)
                     .disabled(app.name.isEmpty || (app.kind == .project && (app.scheme ?? "").isEmpty)
                               || (app.kind == .ipa && (app.teamID ?? "").isEmpty)
@@ -400,28 +483,39 @@ private struct DevicesTab: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Les iPhone et iPad que Xcode connaît.").foregroundStyle(.secondary)
-                Spacer()
-                Button(model.loadingDevices ? "Recherche…" : "Actualiser") { model.refreshDevices() }.disabled(model.loadingDevices)
-            }
-            if model.devices.isEmpty && !model.loadingDevices {
-                ContentUnavailableView("Aucun appareil", systemImage: "iphone.slash",
-                                       description: Text("Branche l'iPhone une fois par câble et suis l'onglet « Assistant »."))
-            }
-            List(model.devices) { d in
-                HStack {
-                    Image(systemName: d.overWiFi ? "wifi" : (d.reachable ? "cable.connector" : "iphone.slash"))
-                        .foregroundStyle(d.reachable ? Color.green : .secondary).frame(width: 24)
-                    VStack(alignment: .leading) {
-                        Text(d.name).font(.headline)
-                        Text([d.model, d.osVersion.isEmpty ? "" : "iOS \(d.osVersion)"].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text(d.status).foregroundStyle(d.reachable ? .primary : .secondary)
+        if model.devices.isEmpty {
+            if model.loadingDevices {
+                ProgressView("Recherche des appareils…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("Aucun appareil", systemImage: "iphone.slash")
+                } description: {
+                    Text("Branche l'iPhone ou l'iPad une fois par câble et suis l'assistant.")
+                } actions: {
+                    Button("Ouvrir l'assistant") { model.tab = Page.setup.rawValue }.glassButton(prominent: true)
                 }
+            }
+        } else {
+            ScrollView {
+                VStack(spacing: 12) {
+                    ForEach(model.devices) { d in
+                        HStack(spacing: 14) {
+                            Badge(symbol: d.family.symbol, color: d.reachable ? .accentColor : .gray, size: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(d.name).font(.headline)
+                                Text([d.model, d.osVersion.isEmpty ? "" : "\(d.family == .iPad ? "iPadOS" : "iOS") \(d.osVersion)"]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.callout).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Label(d.status.prefix(1).uppercased() + d.status.dropFirst(),
+                                  systemImage: d.overWiFi && d.reachable ? "wifi" : d.reachable ? "cable.connector" : "moon.zzz")
+                                .font(.callout).foregroundStyle(d.reachable ? Color.green : .secondary)
+                        }
+                        .card()
+                    }
+                }
+                .page()
             }
         }
     }
@@ -456,7 +550,7 @@ private struct SettingsTab: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.grouped).scrollContentBackground(.hidden)
         .onChange(of: model.config.settings) { model.save() }
     }
 }
@@ -468,19 +562,19 @@ private struct LogTab: View {
     @State private var text = ""
 
     var body: some View {
-        VStack(alignment: .trailing) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    Text(text.isEmpty ? "Le journal est vide." : text)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .id("bas")
-                }
-                .onAppear { reload(); proxy.scrollTo("bas", anchor: .bottom) }
-                .onChange(of: model.liveLog.count) { reload(); proxy.scrollTo("bas", anchor: .bottom) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                Text(text.isEmpty ? "Le journal est vide." : text)
+                    .font(.system(.callout, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .card()
+                    .page(maxWidth: 1100)
+                    .id("bas")
             }
-            Button("Actualiser") { reload() }
+            .onAppear { reload(); proxy.scrollTo("bas", anchor: .bottom) }
+            .onChange(of: model.liveLog.count) { reload(); proxy.scrollTo("bas", anchor: .bottom) }
+            .onChange(of: model.state.lastRun) { reload() }
         }
     }
 

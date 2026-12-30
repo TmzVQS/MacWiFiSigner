@@ -53,7 +53,7 @@ confiance**.
 
 ## Ajouter une appli
 
-Onglet **Applis › Ajouter une appli…**. Tout est aussi expliqué dans l'onglet **Aide**.
+Page **Applis**, bouton **+** en haut à droite. Tout est aussi expliqué dans la page **Aide**.
 
 | Tu as… | Ce que tu fais | Mises à jour |
 |---|---|---|

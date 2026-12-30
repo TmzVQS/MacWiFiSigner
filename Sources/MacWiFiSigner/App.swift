@@ -23,8 +23,9 @@ struct MacWiFiSignerApp: App {
         Window("Mac Wi-Fi Signer", id: "main") {
             ContentView()
                 .environment(model)
-                .frame(minWidth: 720, minHeight: 560)
+                .frame(minWidth: 780, minHeight: 560)
         }
+        .defaultSize(width: 980, height: 720)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button(SelfUpdate.menuTitle) { SelfUpdate.checkNow() }

@@ -151,8 +151,10 @@ private struct AppsTab: View {
 private struct StatusPanel: View {
     @Environment(AppModel.self) private var model
 
-    private var failure: String? { model.busy ? nil : model.liveLog.last { $0.contains("✗") } }
-    private var expired: Bool { model.state.records.contains { $0.expiresAt < Date() } }
+    private var failure: String? { model.busy ? nil : model.liveLog.last { $0.contains("✗") } ?? model.failing }
+    private var expired: Bool {
+        model.config.apps.contains { app in app.enabled && model.records(for: app).contains { $0.expiresAt < Date() } }
+    }
     private var color: Color { failure != nil || expired || !model.accountConnected ? .orange : .accentColor }
 
     var body: some View {
@@ -191,7 +193,8 @@ private struct StatusPanel: View {
     private var detail: String {
         if model.busy { return model.liveLog.last?.trimmingCharacters(in: .whitespaces) ?? "Recherche des appareils…" }
         if !model.accountConnected { return "Reconnecte-le dans Xcode, sinon les applis ne pourront plus être prolongées." }
-        return failure ?? model.nextExpiryText
+        // Demandé à la main et rien n'a pu être fait : le dire, au lieu de « tout est en ordre »
+        return failure ?? (model.liveLog.last.flatMap { $0.hasPrefix("Rien à faire") || $0.hasPrefix("signée") ? nil : $0 }) ?? model.nextExpiryText
     }
 }
 
@@ -424,6 +427,15 @@ struct AppEditor: View {
         }
     }
 
+    /// L'identifiant d'un .ipa finit par celui de l'équipe : il suit le changement.
+    private func changeTeam(_ team: String) {
+        if app.kind == .ipa, let old = app.teamID?.lowercased(), !team.isEmpty,
+           let id = app.bundleIDOverride, id.hasSuffix(".\(old)") {
+            app.bundleIDOverride = Builder.personalBundleID(String(id.dropLast(old.count + 1)), team: team)
+        }
+        app.teamID = team.isEmpty ? nil : team
+    }
+
     @ViewBuilder private var updates: some View {
         if app.kind == .ipa {
             TextField("Lien GitHub", text: Binding(get: { app.source ?? "" }, set: { app.source = $0.isEmpty ? nil : $0 }),
@@ -464,7 +476,7 @@ struct AppEditor: View {
                 Text("Debug").tag("Debug")
             }
         }
-        Picker("Compte Apple (équipe)", selection: Binding(get: { app.teamID ?? "" }, set: { app.teamID = $0.isEmpty ? nil : $0 })) {
+        Picker("Compte Apple (équipe)", selection: Binding(get: { app.teamID ?? "" }, set: { changeTeam($0) })) {
             if app.kind == .project { Text("Celle du projet").tag("") }
             ForEach(model.teams) { Text($0.label).tag($0.id) }
         }

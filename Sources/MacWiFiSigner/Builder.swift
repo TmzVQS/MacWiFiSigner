@@ -280,6 +280,17 @@ enum Builder {
         return p[key] as? String
     }
 
+    /// Une installation ratée, en une phrase puis la première vraie ligne d'erreur (devicectl en écrit des dizaines).
+    static func explainInstall(_ output: String) -> String {
+        let l = output.lowercased()
+        let error = output.split(separator: "\n").first { $0.contains("ERROR") }.map { $0.trimmingCharacters(in: .whitespaces) }
+        let detail = error ?? output.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        if ["connection with the remote side", "failed to connect", "e8000112", "timed out", "network"].contains(where: l.contains) {
+            return "la connexion a été coupée. Garde l'appareil déverrouillé, près du Wi-Fi. (\(detail))"
+        }
+        return explain(detail.isEmpty ? output : detail)
+    }
+
     /// Traduit les erreurs les plus courantes de xcodebuild en français clair.
     static func explain(_ log: String) -> String {
         let l = log.lowercased()

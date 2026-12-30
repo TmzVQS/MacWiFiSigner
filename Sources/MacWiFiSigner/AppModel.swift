@@ -35,6 +35,12 @@ final class AppModel {
     private var pairingTried: Set<String> = []
     /// Une appli vient d'être choisie : elle s'installe dès que tout est prêt (une seule fois).
     private var installWhenReady = false
+    private var preparing = false
+    /// Demandes reçues pendant une signature : faites juste après.
+    private var queue: [() -> Void] = []
+
+    /// Tout est vert : l'assistant n'a plus besoin de regarder toutes les 4 secondes.
+    var setupDone: Bool { xcode == .ready && accountReady && setupDeviceReady && setupInstalled && !installWhenReady }
 
     init() {
         if config.apps.isEmpty { tab = 4 }
@@ -121,19 +127,21 @@ final class AppModel {
 
     /// Un tour de vérification (toutes les 4 s quand l'assistant est affiché).
     func refreshSetup() async {
-        guard !refreshingSetup, !busy else { return }
+        guard !refreshingSetup, !busy, !preparing else { return }
         refreshingSetup = true
         defer { refreshingSetup = false }
         let known = xcode
         let (x, t, c) = await Task.detached {
             (known == .ready ? .ready : Xcode.status(), Identities.teams(), Identities.accountConnected() ?? true)
         }.value
-        accountConnected = c
-        xcode = x
-        teams = t
+        // Seulement ce qui change : chaque affectation redessine la page
+        if accountConnected != c { accountConnected = c }
+        if xcode != x { xcode = x }
+        if teams != t { teams = t }
         if setupTeam == nil || !t.contains(where: { $0.id == setupTeam }) { setupTeam = t.first?.id }
         guard x == .ready else { return }
-        devices = await Task.detached { Devices.list() }.value
+        let list = await Task.detached { Devices.list() }.value
+        if list != devices { devices = list }
         // iPhone branché mais pas jumelé : on le demande une fois, il affiche « Se fier à cet ordinateur »
         if let d = setupDevice, !d.paired, !pairingTried.contains(d.udid) {
             pairingTried.insert(d.udid)
@@ -174,8 +182,13 @@ final class AppModel {
                 setupError = "Copie impossible : \(error.localizedDescription)"
                 return
             }
-            var app = config.apps.first { $0.path == copy.path } ?? SignedApp(name: info.name, kind: .ipa, path: copy.path)
-            app.name = info.name
+            // Déjà dans la liste, comme fichier ou par GitHub : même ligne, sinon les deux s'installeraient l'une sur l'autre
+            let config = config
+            let known = await Task.detached { Self.known(info.bundleID, config) }.value
+            var app = known ?? SignedApp(name: info.name, kind: .ipa, path: copy.path)
+            app.path = copy.path
+            if known == nil { app.name = info.name }
+            if app.source != nil { setupNote = "\(app.name) suit déjà GitHub : c'est la dernière version publiée là-bas qui est installée." }
             app.enabled = true
             upsert(app)
             setupAppID = app.id
@@ -185,28 +198,37 @@ final class AppModel {
     }
 
     func installSetupApp() {
-        guard !busy, var app = setupApp, let team = app.teamID ?? setupTeam, let device = setupDevice else { return }
+        guard !busy, !preparing, var app = setupApp, let team = app.teamID ?? setupTeam, let device = setupDevice else { return }
         installWhenReady = false
         setupError = nil
-        if app.kind == .ipa {
-            app.teamID = team
-            if app.bundleIDOverride == nil, let info = Builder.ipaInfo(URL(fileURLWithPath: app.path)) {
-                // Identifiant déjà à nous (appli installée depuis Xcode) : on le garde, sinon l'appareil aurait deux applis
-                app.bundleIDOverride = ProfileCache.owns(bundleID: info.bundleID, team: team)
-                    ? info.bundleID : Builder.personalBundleID(info.bundleID, team: team)
+        preparing = true
+        Task {
+            if app.kind == .ipa {
+                app.teamID = team
+                if app.bundleIDOverride == nil {
+                    let path = GitHubIPA.current(app).path
+                    app.bundleIDOverride = await Task.detached { Self.ownBundleID(path: path, team: team) }.value
+                }
+            }
+            // Un projet sans liste d'appareils vise déjà tous les appareils
+            if !app.devices.contains(device.udid), app.kind == .ipa || !app.devices.isEmpty { app.devices.append(device.udid) }
+            upsert(app)
+            preparing = false
+            run(force: [app.id], only: [device.udid]) { outcome in
+                if outcome.signed.isEmpty {
+                    self.setupError = self.liveLog.last { $0.contains("✗") } ?? outcome.note
+                        ?? "\(device.name) n'est plus joignable : déverrouille-le, puis réessaie."
+                } else if !self.agentInstalled {
+                    self.setAgent(true)
+                }
             }
         }
-        // Un projet sans liste d'appareils vise déjà tous les appareils
-        if !app.devices.contains(device.udid), app.kind == .ipa || !app.devices.isEmpty { app.devices.append(device.udid) }
-        upsert(app)
-        run(force: [app.id], only: [device.udid]) { outcome in
-            if outcome.signed.isEmpty {
-                self.setupError = self.liveLog.last { $0.contains("✗") }
-                    ?? "L'iPhone n'est plus joignable : déverrouille-le, puis réessaie."
-            } else if !self.agentInstalled {
-                self.setAgent(true)
-            }
-        }
+    }
+
+    /// Identifiant déjà à cette équipe (appli installée depuis Xcode) : gardé, sinon l'appareil aurait deux applis.
+    nonisolated static func ownBundleID(path: String, team: String) -> String? {
+        guard let info = Builder.ipaInfo(URL(fileURLWithPath: path)) else { return nil }
+        return ProfileCache.owns(bundleID: info.bundleID, team: team) ? info.bundleID : Builder.personalBundleID(info.bundleID, team: team)
     }
 
     // MARK: - Applis
@@ -238,15 +260,20 @@ final class AppModel {
         }.value
     }
 
+    /// L'appli .ipa de la liste qui a cet identifiant d'origine.
+    nonisolated static func known(_ bundleID: String, _ config: Config) -> SignedApp? {
+        config.apps.first {
+            $0.kind == .ipa && Builder.ipaInfo(URL(fileURLWithPath: GitHubIPA.current($0).path))?.bundleID == bundleID
+        }
+    }
+
     /// Nom, équipe et identifiant remplis d'après le .ipa. Une appli déjà dans la liste garde sa ligne.
     nonisolated static func prepared(_ new: SignedApp, config: Config, state: State, team: String?) throws -> SignedApp {
         guard let info = Builder.ipaInfo(URL(fileURLWithPath: new.path)) else { throw GitHubIPA.Failure.unreadable }
         if let project = Builder.trackedProject(bundleID: info.bundleID, config: config, state: state) {
             throw AlreadyTracked(name: project.name, projectID: project.id)
         }
-        if var known = config.apps.first(where: {
-            $0.kind == .ipa && Builder.ipaInfo(URL(fileURLWithPath: GitHubIPA.current($0).path))?.bundleID == info.bundleID
-        }) {
+        if var known = known(info.bundleID, config) {
             if new.source != nil { known.source = new.source } else { known.path = new.path }
             return known
         }
@@ -313,8 +340,12 @@ final class AppModel {
     func remove(_ app: SignedApp) {
         reloadIfChanged()
         config.apps.removeAll { $0.id == app.id }
-        state.records.removeAll { $0.appID == app.id }
-        save(); Store.saveState(state); storeDates.state = Self.modified(Store.stateURL)
+        save()
+        updateState { $0.purge(keeping: self.config.apps); $0.records.removeAll { $0.appID == app.id } }
+        // La copie du .ipa faite par l'assistant (jamais un fichier choisi ailleurs sur le Mac)
+        if app.path.hasPrefix(Store.folder.appendingPathComponent("ipa").path + "/"), !config.apps.contains(where: { $0.path == app.path }) {
+            try? FileManager.default.removeItem(atPath: app.path)
+        }
         try? FileManager.default.removeItem(at: Store.buildsURL.appendingPathComponent(app.id.uuidString))
         GitHubIPA.delete(app.id)
     }
@@ -323,8 +354,12 @@ final class AppModel {
     func remove(_ app: SignedApp, from family: DeviceFamily) {
         guard let rest = AppGroups.removing(family, from: app, families: families) else { return remove(app) }
         upsert(rest)
-        state.records.removeAll { $0.appID == app.id && !rest.devices.contains($0.deviceUDID) }
-        Store.saveState(state); storeDates.state = Self.modified(Store.stateURL)
+        updateState { $0.records.removeAll { $0.appID == app.id && !rest.devices.contains($0.deviceUDID) } }
+    }
+
+    private func updateState(_ change: (inout State) -> Void) {
+        state = Store.mutateState(change)
+        storeDates.state = Self.modified(Store.stateURL)
     }
 
     func apps(in family: DeviceFamily) -> [SignedApp] { AppGroups.apps(config.apps, in: family, families: families) }
@@ -341,7 +376,10 @@ final class AppModel {
     // MARK: - Signature
 
     func run(force: Set<UUID>, only: Set<String> = [], among: Set<UUID> = [], then: (@MainActor (Signer.Outcome) -> Void)? = nil) {
-        guard !busy else { return }
+        guard !busy else {
+            queue.append { self.run(force: force, only: only, among: among, then: then) }
+            return
+        }
         busy = true
         liveLog = []
         Task.detached {
@@ -354,6 +392,7 @@ final class AppModel {
                 self.busy = false
                 self.storeDates.state = Self.modified(Store.stateURL)
                 then?(outcome)
+                if !self.busy, !self.queue.isEmpty { self.queue.removeFirst()() }
                 self.refreshDevices()
                 self.refreshAccount()
             }
@@ -361,7 +400,9 @@ final class AppModel {
     }
 
     var nextExpiryText: String {
-        guard let next = state.records.min(by: { $0.expiresAt < $1.expiresAt }) else {
+        // Une appli en pause ou retirée n'est plus à surveiller
+        let followed = Set(config.apps.filter(\.enabled).map(\.id))
+        guard let next = state.records.filter({ followed.contains($0.appID) }).min(by: { $0.expiresAt < $1.expiresAt }) else {
             return config.apps.isEmpty ? "Aucune appli ajoutée" : "Aucune appli encore installée"
         }
         let remaining = next.expiresAt.timeIntervalSinceNow
@@ -372,13 +413,25 @@ final class AppModel {
     // MARK: - Agent
 
     func setAgent(_ on: Bool) {
-        if on {
-            agentError = Agent.install()
-        } else {
-            Agent.uninstall()
-            agentError = nil
+        agentInstalled = on
+        agentError = nil
+        Task {
+            // launchctl peut prendre du temps : jamais sur le fil de l'interface
+            agentError = await Task.detached { () -> String? in
+                if on { return Agent.install() }
+                Agent.uninstall()
+                return nil
+            }.value
+            agentInstalled = Agent.isInstalled
         }
-        agentInstalled = Agent.isInstalled
+    }
+
+    /// Applis dont le dernier essai a échoué, avec l'heure du prochain.
+    var failing: String? {
+        let names = config.apps.filter { (state.failures?[$0.id.uuidString] ?? 0) > 0 }
+        guard !names.isEmpty else { return nil }
+        let next = names.compactMap { state.retryAfter?[$0.id.uuidString] }.filter { $0 > Date() }.min()
+        return names.map(\.name).joined(separator: ", ") + (next.map { " : nouvel essai \(Format.date($0))" } ?? " : nouvel essai au prochain passage")
     }
 
     func logText() -> String {

@@ -27,6 +27,8 @@ git config user.email "309474935+TmzVQS@users.noreply.github.com"
   sert de version (un .ipa peut être remplacé dans une release sans changer de numéro).
 - Habillage dans `Style.swift` : verre (`glassButton`, `glassPanel`) réservé aux commandes et au panneau d'état, avec repli
   avant macOS 26 ; contenu dans `.card()`. Une page = un cas de `Page` (ContentView).
+- state.json est écrit par l'appli et par l'agent : toujours passer par `Store.mutateState`, jamais par une copie gardée.
+- Versions suivies par appareil (`InstallRecord.version`) ; délais après échec dans `State.failed`.
 - Tests : `Tests/run-unit.sh`.
 - Xcode réutilise un profil tant qu'il est valide : recompiler ne prolonge rien. `ProfileCache.setAside` met le
   profil de côté avant un renouvellement (et le remet si la compilation échoue).

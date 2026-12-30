@@ -32,23 +32,27 @@ enum Shell {
         p.standardInput = FileHandle.nullDevice
 
         let buffer = OutputBuffer(onLine: onLine)
+        let ended = DispatchSemaphore(value: 0), closed = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in ended.signal() }
         pipe.fileHandleForReading.readabilityHandler = { h in
             let data = h.availableData
-            if data.isEmpty { h.readabilityHandler = nil } else { buffer.append(data) }
+            if data.isEmpty { h.readabilityHandler = nil; closed.signal() } else { buffer.append(data) }
         }
         do { try p.run() } catch {
             pipe.fileHandleForReading.readabilityHandler = nil
             return Result(status: -2, output: "Impossible de lancer \(tool) : \(error.localizedDescription)")
         }
-        let deadline = Date().addingTimeInterval(timeout)
         var timedOut = false
-        while p.isRunning {
-            if Date() > deadline { p.terminate(); timedOut = true; break }
-            Thread.sleep(forTimeInterval: 0.05)
+        if ended.wait(timeout: .now() + timeout) == .timedOut {
+            timedOut = true
+            p.terminate()
+            // Un outil qui ignore la demande est arrêté de force
+            if ended.wait(timeout: .now() + 3) == .timedOut { kill(p.processIdentifier, SIGKILL); ended.wait() }
         }
-        p.waitUntilExit()
-        pipe.fileHandleForReading.readabilityHandler = nil
-        if let rest = try? pipe.fileHandleForReading.readToEnd() { buffer.append(rest) }
+        // La fin de la sortie arrive juste après. Un processus laissé en arrière-plan par l'outil peut garder
+        // le tuyau ouvert : on ne l'attend pas.
+        if closed.wait(timeout: .now() + 2) == .timedOut { pipe.fileHandleForReading.readabilityHandler = nil }
+        buffer.finish()
         let text = buffer.text
         return Result(status: timedOut ? -1 : p.terminationStatus,
                       output: timedOut ? text + "\n(arrêté au bout de \(Int(timeout)) s)" : text)
@@ -62,20 +66,28 @@ enum Shell {
 
     private final class OutputBuffer: @unchecked Sendable {
         private var data = Data()
-        private var pending = ""
+        private var pending = Data()
         private let lock = NSLock()
         private let onLine: ((String) -> Void)?
         init(onLine: ((String) -> Void)?) { self.onLine = onLine }
 
+        /// Découpe en octets : une lettre accentuée peut arriver en deux morceaux.
         func append(_ chunk: Data) {
             lock.lock(); defer { lock.unlock() }
             data.append(chunk)
-            guard let onLine, let s = String(data: chunk, encoding: .utf8) else { return }
-            pending += s
-            while let r = pending.firstIndex(of: "\n") {
-                onLine(String(pending[..<r]))
-                pending = String(pending[pending.index(after: r)...])
+            guard let onLine else { return }
+            pending.append(chunk)
+            while let end = pending.firstIndex(of: 0x0A) {
+                onLine(String(decoding: pending[..<end], as: UTF8.self))
+                pending = Data(pending[pending.index(after: end)...])
             }
+        }
+
+        /// La dernière ligne, si elle ne finit pas par un retour.
+        func finish() {
+            lock.lock(); defer { lock.unlock() }
+            if let onLine, !pending.isEmpty { onLine(String(decoding: pending, as: UTF8.self)) }
+            pending = Data()
         }
 
         var text: String {

@@ -8,7 +8,10 @@ enum Signer {
         var signed: [String] = []
         var failed: [String] = []
         var waiting: [String] = []
+        /// Pourquoi rien n'a pu être vérifié.
+        var note: String?
         var summary: String {
+            if let note { return note }
             var parts: [String] = []
             if !signed.isEmpty { parts.append("signée(s) : " + signed.joined(separator: ", ")) }
             if !failed.isEmpty { parts.append("échec : " + failed.joined(separator: ", ")) }
@@ -20,74 +23,80 @@ enum Signer {
     /// `force` : applis à signer même si leur profil est encore valide (bouton « Signer maintenant »).
     /// `among` : ne regarder que ces applis (vide = toutes).
     /// `only` : seulement sur ces appareils (vide = tous ceux de l'appli).
+    /// `patient` : passage automatique, qui respecte les délais après un échec et n'écrit pas deux fois la même attente.
     @discardableResult
-    static func check(force: Set<UUID> = [], only: Set<String> = [], among: Set<UUID> = [], log: @escaping (String) -> Void = { _ in }) -> Outcome {
+    static func check(force: Set<UUID> = [], only: Set<String> = [], among: Set<UUID> = [], patient: Bool = false,
+                      log: @escaping (String) -> Void = { _ in }) -> Outcome {
         let say: (String) -> Void = { line in Store.log(line); log(line) }
+        var outcome = Outcome()
         guard let lock = Lock.acquire() else {
-            say("Une signature est déjà en cours.")
-            return Outcome()
+            outcome.note = "Une signature est déjà en cours : réessaie dans quelques minutes."
+            if !patient { say(outcome.note!) }
+            return outcome
         }
         defer { lock.release() }
 
         let config = Store.loadConfig()
         var state = Store.loadState()
-        var outcome = Outcome()
+        func update(_ change: (inout State) -> Void) { state = Store.mutateState(change) }
         let everyDays = config.settings.renewEveryDays
         let devices = Devices.list()
+        if devices.isEmpty, !config.apps.isEmpty { outcome.note = "Aucun iPhone ou iPad trouvé." }
+        let alreadyWaiting = Set(state.waiting ?? [])
+        var waiting: Set<String> = []
 
         for app in config.apps where force.contains(app.id) || (among.isEmpty ? app.enabled : among.contains(app.id)) {
             let wanted = devices.filter {
                 (app.devices.isEmpty || app.devices.contains($0.udid)) && (only.isEmpty || only.contains($0.udid))
             }
-            // Nouvelle version du code sur GitHub : installée tout de suite, sans attendre le renouvellement
-            var update = false
+            // Dernière version publiée : installée tout de suite, sans attendre le renouvellement
             var head: String?
-            if app.gitPull && app.kind == .project, let h = Builder.remoteHead(projectPath: app.path) {
-                head = h
-                if let built = state.builtCommits?[app.id.uuidString] {
-                    update = built != h
-                } else {
-                    // Première fois : la version installée est considérée à jour
-                    state.builtCommits = (state.builtCommits ?? [:]).merging([app.id.uuidString: h]) { _, n in n }
-                    Store.saveState(state)
-                }
-            }
-            // Un .ipa suivi sur GitHub : le dernier publié est téléchargé, puis installé comme une nouvelle version
-            if app.kind == .ipa, app.source != nil, !wanted.isEmpty {
+            if app.kind == .project, app.gitPull {
+                head = Builder.remoteHead(projectPath: app.path)
+            } else if app.kind == .ipa, app.source != nil, !wanted.isEmpty {
                 do {
-                    let card = try GitHubIPA.refresh(app) { say("\(app.name) : \($0)") }
-                    head = card.stamp
-                    update = state.builtCommits?[app.id.uuidString] != card.stamp
+                    head = try GitHubIPA.refresh(app) { say("\(app.name) : \($0)") }.stamp
                 } catch {
                     say("\(app.name) : \(error.localizedDescription) Le .ipa déjà là est gardé.")
                 }
             }
-            if update { say("Nouvelle version de \(app.name) disponible.") }
-            let due = wanted.filter { d in
-                force.contains(app.id) || update ||
-                    Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), everyDays: everyDays) != nil
+            // Appareil par appareil : l'iPad éteint aura la mise à jour plus tard, même si l'iPhone l'a déjà
+            let outdated = Set(wanted.filter { d in
+                head.map { state.needsUpdate(app: app.id, device: d.udid, head: $0, assumeCurrent: app.kind == .project) } ?? false
+            }.map(\.udid))
+            func reason(_ d: Device) -> DueReason? {
+                Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), everyDays: everyDays)
             }
-            guard !due.isEmpty else { continue }
-            if !force.contains(app.id), !update, let wait = state.retryAfter?[app.id.uuidString], wait > Date() { continue }
+            let due = wanted.filter { force.contains(app.id) || outdated.contains($0.udid) || reason($0) != nil }
             let ready = due.filter { d in
                 d.paired && d.reachable && d.developerMode != "disabled" && (!config.settings.wifiOnly || d.overWiFi)
             }
+            for r in state.records where r.appID == app.id && !ready.contains(where: { $0.udid == r.deviceUDID }) {
+                warnIfExpiring(app, r, config, state, update)
+            }
             for d in due where !ready.contains(d) {
-                let reason = Schedule.due(record: state.record(app: app.id, device: d.udid), now: Date(), everyDays: everyDays)
-                say("\(app.name) → \(d.name) : \(reason?.label ?? "à signer"), mais l'appareil est \(d.status).")
+                let key = "\(app.id)|\(d.udid)|\(d.status)"
+                waiting.insert(key)
                 outcome.waiting.append("\(app.name) (\(d.name))")
+                guard !patient || !alreadyWaiting.contains(key) else { continue }
+                let why = outdated.contains(d.udid) ? "nouvelle version à installer" : reason(d)?.label ?? "à signer"
+                say("\(app.name) → \(d.name) : \(why), mais l'appareil est \(d.status).")
             }
             guard let first = ready.first else { continue }
+            if patient, state.mustWait(app.id, version: outdated.isEmpty ? nil : head) { continue }
 
-            // Prolonger demande le compte Apple : jamais Mac verrouillé, sinon Xcode le déconnecte
+            // Prolonger demande le compte Apple : jamais Mac verrouillé, sinon Xcode le déconnecte.
+            // Une mise à jour peut se faire avec le profil déjà là, s'il existe et reste valable.
             let locked = Xcode.screenLocked
-            if locked, !update {
-                say("\(app.name) : à signer, mais le Mac est verrouillé. Ce sera fait après le déverrouillage.")
-                outcome.waiting.append("\(app.name) (Mac verrouillé)")
-                let left = ready.compactMap { state.record(app: app.id, device: $0.udid)?.expiresAt.timeIntervalSinceNow }.min()
-                if let left, left < Schedule.lastDay, state.retryAfter?[app.id.uuidString] == nil {
-                    notify("\(app.name) expire bientôt", "Déverrouille ce Mac quelques minutes pour la prolonger.", config)
+            let known = ready.compactMap { state.record(app: app.id, device: $0.udid) }
+            if locked, outdated.isEmpty || known.count < ready.count || known.contains(where: { $0.expiresAt < Date() }) {
+                let key = "\(app.id)|verrouillé"
+                waiting.insert(key)
+                if !patient || !alreadyWaiting.contains(key) {
+                    say("\(app.name) : à signer, mais le Mac est verrouillé. Ce sera fait après le déverrouillage.")
                 }
+                outcome.waiting.append("\(app.name) (Mac verrouillé)")
+                for r in known { warnIfExpiring(app, r, config, state, update, locked: true) }
                 continue
             }
             // L'écran reste allumé pendant la signature : en s'éteignant, il verrouillerait le Mac
@@ -95,9 +104,9 @@ enum Signer {
                                                               reason: "Signature de \(app.name)")
             defer { ProcessInfo.processInfo.endActivity(awake) }
 
+            if !outdated.isEmpty { say("Nouvelle version de \(app.name) disponible.") }
             say("▸ \(app.name) : signature pour \(ready.map(\.name).joined(separator: ", "))…")
-            let product: Builder.Product
-            let known = ready.compactMap { state.record(app: app.id, device: $0.udid) }
+            var product: Builder.Product
             // Sans cela, Xcode reprend le profil en cours et la fin ne recule pas. Pas pour un profil de moins
             // de 12 h (simple mise à jour de l'appli) : il n'y a rien à gagner.
             let fresh = known.first.map { ($0.profileCreatedAt ?? .distantPast).timeIntervalSinceNow > -12 * 3600 } ?? true
@@ -107,50 +116,89 @@ enum Signer {
                 old.discard()
             } catch {
                 old.restore()
-                state.retryAfter = (state.retryAfter ?? [:]).merging([app.id.uuidString: Date().addingTimeInterval(3 * 3600)]) { _, n in n }
-                Store.saveState(state)
+                update { $0.failed(app.id, version: head, build: true) }
                 say("✗ \(app.name) : \(error.localizedDescription)")
                 outcome.failed.append(app.name)
-                notify("\(app.name) n'a pas pu être signée", error.localizedDescription, config)
+                if state.failures?[app.id.uuidString] == 1 || !patient {
+                    notify("\(app.name) n'a pas pu être signée", error.localizedDescription, config)
+                }
                 continue
             }
-            state.retryAfter?[app.id.uuidString] = nil
+            var failed = false, notExtended = false
             for d in ready {
                 // Apple a rendu un profil qui ne va pas plus loin : réinstaller ne servirait à rien
-                if !force.contains(app.id), !update, let r = state.record(app: app.id, device: d.udid),
+                if !force.contains(app.id), !outdated.contains(d.udid), let r = state.record(app: app.id, device: d.udid),
                    product.profile.expiration <= r.expiresAt.addingTimeInterval(60) {
                     say("  Profil pas prolongé par Apple pour l'instant : nouvel essai dans 6 h.")
-                    state.retryAfter = (state.retryAfter ?? [:]).merging([app.id.uuidString: Date().addingTimeInterval(6 * 3600)]) { _, n in n }
-                    Store.saveState(state)
+                    notExtended = true
                     continue
+                }
+                // Appareil ajouté après coup : il manque au profil, Xcode doit en refaire un pour lui
+                if !product.profile.devices.isEmpty, !product.profile.devices.contains(d.udid), !locked {
+                    say("  Profil refait pour \(d.name)…")
+                    if let p = try? Builder.build(GitHubIPA.current(app), for: d, log: { say("  \($0)") }) { product = p }
                 }
                 say("  Installation sur \(d.name)…")
                 let r = Devices.install(product.app, on: d)
                 if r.ok {
-                    state.upsert(InstallRecord(appID: app.id, deviceUDID: d.udid, deviceName: d.name, installedAt: Date(),
-                                               expiresAt: product.profile.expiration, bundleID: product.profile.bundleID,
-                                               profileCreatedAt: product.profile.creation))
-                    if let head { state.builtCommits = (state.builtCommits ?? [:]).merging([app.id.uuidString: head]) { _, n in n } }
-                    Store.saveState(state)
+                    let profile = product.profile
+                    // GitHub injoignable cette fois : on garde la version connue
+                    let version = head ?? state.record(app: app.id, device: d.udid)?.version
+                    update {
+                        $0.upsert(InstallRecord(appID: app.id, deviceUDID: d.udid, deviceName: d.name, installedAt: Date(),
+                                                expiresAt: profile.expiration, bundleID: profile.bundleID,
+                                                profileCreatedAt: profile.creation, version: version))
+                        $0.warned?["\(app.id)|\(d.udid)"] = nil
+                    }
                     say("✓ \(app.name) installée sur \(d.name), valable jusqu'au \(Format.date(product.profile.expiration)).")
                     outcome.signed.append("\(app.name) (\(d.name))")
                 } else {
-                    say("✗ Installation de \(app.name) sur \(d.name) : \(Builder.explain(r.tail(6)))")
+                    failed = true
+                    say("✗ Installation de \(app.name) sur \(d.name) : \(Builder.explainInstall(r.output))")
                     outcome.failed.append("\(app.name) (\(d.name))")
-                    state.retryAfter = (state.retryAfter ?? [:]).merging([app.id.uuidString: Date().addingTimeInterval(3 * 3600)]) { _, n in n }
-                    Store.saveState(state)
-                    notify("\(app.name) n'a pas pu être installée", "Sur \(d.name). Détails dans le journal de Mac Wi-Fi Signer.", config)
+                }
+            }
+            if failed {
+                update { $0.failed(app.id, version: head, build: false) }
+                if state.failures?[app.id.uuidString] == 1 || !patient {
+                    notify("\(app.name) n'a pas pu être installée", "Nouvel essai automatique plus tard. Détails dans le journal de Mac Wi-Fi Signer.", config)
+                }
+            } else {
+                update {
+                    $0.succeeded(app.id)
+                    if notExtended { $0.wait(app.id, version: head, until: Date().addingTimeInterval(6 * 3600)) }
                 }
             }
         }
 
-        state.lastRun = Date()
-        state.lastResult = outcome.summary
-        Store.saveState(state)
+        // La liste a pu changer pendant une longue compilation : relue avant de ranger
+        let apps = Store.loadConfig().apps
+        let partial = !only.isEmpty || !among.isEmpty
+        update {
+            $0.lastRun = Date()
+            $0.lastResult = outcome.summary
+            $0.waiting = partial ? Array(alreadyWaiting.union(waiting)).sorted() : waiting.sorted()
+            if !apps.isEmpty { $0.purge(keeping: apps) }
+        }
+        for folder in [Store.buildsURL, Store.folder.appendingPathComponent("ipa")] {
+            for url in Store.orphans(in: folder, keeping: apps) { try? FileManager.default.removeItem(at: url) }
+        }
         if !outcome.signed.isEmpty {
             notify("Applis signées de nouveau", outcome.signed.joined(separator: ", "), config)
         }
         return outcome
+    }
+
+    /// Prévient une fois par jour quand une appli va s'arrêter et que son appareil (ou le Mac) n'est pas prêt.
+    private static func warnIfExpiring(_ app: SignedApp, _ r: InstallRecord, _ config: Config, _ state: State,
+                                       _ update: ((inout State) -> Void) -> Void, locked: Bool = false) {
+        let left = r.expiresAt.timeIntervalSinceNow, key = "\(app.id)|\(r.deviceUDID)"
+        guard left > 0, left < Schedule.lastDay,
+              state.warned?[key].map({ Date().timeIntervalSince($0) > 20 * 3600 }) ?? true else { return }
+        update { $0.warned = ($0.warned ?? [:]).merging([key: Date()]) { _, n in n } }
+        notify("\(app.name) expire bientôt sur \(r.deviceName)",
+               locked ? "Déverrouille ce Mac quelques minutes pour la prolonger."
+                      : "Déverrouille \(r.deviceName) et mets-le sur le même Wi-Fi que ce Mac pour la prolonger.", config)
     }
 
     static func notify(_ title: String, _ body: String, _ config: Config) {
@@ -172,6 +220,14 @@ enum Signer {
 final class Lock {
     private let fd: Int32
     private init(fd: Int32) { self.fd = fd }
+
+    /// Attend son tour (écritures très courtes).
+    static func wait(_ url: URL) -> Lock? {
+        let fd = open(url.path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { return nil }
+        flock(fd, LOCK_EX)
+        return Lock(fd: fd)
+    }
 
     static func acquire() -> Lock? {
         let fd = open(Store.lockURL.path, O_CREAT | O_RDWR, 0o644)

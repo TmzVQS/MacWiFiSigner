@@ -30,8 +30,9 @@ struct SetupView: View {
         } isTargeted: { dropping = $0 }
         .task {
             while !Task.isCancelled {
-                await model.refreshSetup()
-                try? await Task.sleep(for: .seconds(4))
+                // Fenêtre cachée ou réduite : personne ne regarde, on ne lance pas les outils d'Apple pour rien
+                if NSApp.windows.contains(where: { $0.canBecomeMain && $0.occlusionState.contains(.visible) }) { await model.refreshSetup() }
+                try? await Task.sleep(for: .seconds(model.setupDone ? 30 : 4))
             }
         }
     }

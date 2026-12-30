@@ -7,8 +7,10 @@ enum Entry {
         let args = CommandLine.arguments
         // Lancé par l'agent launchd : une vérification, sans fenêtre.
         if args.contains("--check") {
-            let outcome = Signer.check(log: { print($0) })
-            print(outcome.summary)
+            // Le journal suffit : l'agent n'écrit rien de plus, sinon agent.log grossirait sans fin
+            let terminal = isatty(STDOUT_FILENO) == 1
+            let outcome = Signer.check(patient: true, log: { if terminal { print($0) } })
+            if terminal { print(outcome.summary) }
             exit(outcome.failed.isEmpty ? 0 : 1)
         }
         MacWiFiSignerApp.main()
@@ -65,7 +67,7 @@ private struct MenuContent: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        Agent.refreshIfNeeded()
+        Task.detached(priority: .utility) { Agent.refreshIfNeeded() }
         #if !DEBUG
         SelfUpdate.start(repo: "TmzVQS/MacWiFiSigner")
         #endif

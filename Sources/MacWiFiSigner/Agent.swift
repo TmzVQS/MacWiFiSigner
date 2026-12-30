@@ -61,6 +61,12 @@ enum Agent {
               let args = p["ProgramArguments"] as? [String] else { return }
         // macOS lie l'agent chargé à la version exacte qu'il connaît : après une mise à jour, il refuse son premier lancement.
         let version = SelfUpdate.currentVersion
+        if args.first == exe, UserDefaults.standard.string(forKey: versionKey) == version { return }
+        // Recharger l'agent l'arrête : pas au milieu d'une signature (20 min au plus)
+        for _ in 0..<240 {
+            if let lock = Lock.acquire() { lock.release(); break }
+            Thread.sleep(forTimeInterval: 5)
+        }
         if args.first != exe || UserDefaults.standard.string(forKey: versionKey) != version {
             if install() == nil { UserDefaults.standard.set(version, forKey: versionKey) }
         }

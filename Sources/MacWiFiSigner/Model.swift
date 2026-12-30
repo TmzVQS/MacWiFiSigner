@@ -54,6 +54,8 @@ struct InstallRecord: Codable, Hashable {
     var bundleID: String
     /// Date de création du profil : c'est d'elle que partent les 7 jours.
     var profileCreatedAt: Date?
+    /// Version installée sur cet appareil : commit du projet, ou empreinte du .ipa suivi sur GitHub.
+    var version: String?
 }
 
 struct Settings: Codable, Hashable {
@@ -112,10 +114,61 @@ struct State: Codable {
     var records: [InstallRecord] = []
     var lastRun: Date?
     var lastResult: String?
-    /// Version du code (commit) installée, par appli suivie avec « git pull ».
+    /// Avant la 1.2.1 : version installée par appli, et non par appareil. Seulement relu.
     var builtCommits: [String: String]?
     /// Après un échec, ou un profil qu'Apple n'a pas prolongé : pas de nouvel essai automatique avant cette date.
     var retryAfter: [String: Date]?
+    /// Version qui a échoué : une plus récente est essayée sans attendre.
+    var retryVersion: [String: String]?
+    /// Échecs de suite, par appli.
+    var failures: [String: Int]?
+    /// Dernier avertissement « expire bientôt », par appli et appareil.
+    var warned: [String: Date]?
+    /// Ce qui attendait déjà au passage précédent (écrit une seule fois au journal).
+    var waiting: [String]?
+
+    /// Faut-il installer `head` sur cet appareil ? `assumeCurrent` : une version inconnue est considérée à jour.
+    func needsUpdate(app: UUID, device: String, head: String, assumeCurrent: Bool) -> Bool {
+        guard let r = record(app: app, device: device) else { return false } // jamais installée : déjà à faire
+        guard let version = r.version ?? builtCommits?[app.uuidString] else { return !assumeCurrent }
+        return version != head
+    }
+
+    mutating func failed(_ app: UUID, version: String?, build: Bool, now: Date = Date()) {
+        let id = app.uuidString, n = (failures?[id] ?? 0) + 1
+        failures = (failures ?? [:]).merging([id: n]) { _, new in new }
+        // Appareil qui coupe la connexion : nouvel essai au passage suivant, puis de plus en plus espacé.
+        // Code qui ne compile pas : inutile d'insister.
+        wait(app, version: version, until: now.addingTimeInterval(build || n >= 3 ? 3 * 3600 : 25 * 60))
+    }
+
+    mutating func wait(_ app: UUID, version: String?, until: Date) {
+        retryAfter = (retryAfter ?? [:]).merging([app.uuidString: until]) { _, new in new }
+        if retryVersion == nil { retryVersion = [:] }
+        retryVersion?[app.uuidString] = version
+    }
+
+    mutating func succeeded(_ app: UUID) {
+        failures?[app.uuidString] = nil
+        retryAfter?[app.uuidString] = nil
+        retryVersion?[app.uuidString] = nil
+    }
+
+    func mustWait(_ app: UUID, version: String?, now: Date = Date()) -> Bool {
+        guard let until = retryAfter?[app.uuidString], until > now else { return false }
+        return version == nil || retryVersion?[app.uuidString] == version
+    }
+
+    /// Oublie ce qui concerne les applis retirées de la liste.
+    mutating func purge(keeping apps: [SignedApp]) {
+        let ids = Set(apps.map(\.id)), keys = Set(ids.map(\.uuidString))
+        records.removeAll { !ids.contains($0.appID) }
+        retryAfter = retryAfter?.filter { keys.contains($0.key) }
+        retryVersion = retryVersion?.filter { keys.contains($0.key) }
+        failures = failures?.filter { keys.contains($0.key) }
+        builtCommits = builtCommits?.filter { keys.contains($0.key) }
+        warned = warned?.filter { w in keys.contains { w.key.hasPrefix($0) } }
+    }
 
     func record(app: UUID, device: String) -> InstallRecord? {
         records.first { $0.appID == app && $0.deviceUDID == device }
@@ -183,7 +236,11 @@ enum Format {
 
 /// Fichiers de l'appli : ~/Library/Application Support/Mac Wi-Fi Signer/.
 enum Store {
+    /// Dossier de remplacement, pour les tests.
+    static var testFolder: URL?
+
     static var folder: URL {
+        if let testFolder { return testFolder }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let url = base.appendingPathComponent("Mac Wi-Fi Signer", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -207,10 +264,44 @@ enum Store {
         if let data = try? e.encode(value) { try? data.write(to: url, options: .atomic) }
     }
 
-    static func loadConfig() -> Config { load(Config.self, from: configURL) ?? Config() }
+    static func loadConfig() -> Config {
+        if let c = load(Config.self, from: configURL) { return c }
+        // Fichier abîmé : gardé de côté, sinon le prochain réglage l'écraserait avec une liste vide
+        if FileManager.default.fileExists(atPath: configURL.path) {
+            let copy = configURL.appendingPathExtension("abime")
+            try? FileManager.default.removeItem(at: copy)
+            try? FileManager.default.copyItem(at: configURL, to: copy)
+        }
+        return Config()
+    }
     static func saveConfig(_ c: Config) { save(c, to: configURL) }
     static func loadState() -> State { load(State.self, from: stateURL) ?? State() }
-    static func saveState(_ s: State) { save(s, to: stateURL) }
+
+    /// Modifie l'état à partir de ce qui est sur le disque : l'appli et l'agent peuvent écrire en même temps,
+    /// une copie gardée pendant une longue compilation effacerait les changements de l'autre.
+    @discardableResult
+    static func mutateState(_ change: (inout State) -> Void) -> State {
+        let lock = Lock.wait(folder.appendingPathComponent("etat.lock"))
+        defer { lock?.release() }
+        var s = loadState()
+        change(&s)
+        save(s, to: stateURL)
+        return s
+    }
+
+    /// Dossiers de compilation et .ipa d'applis qui ne sont plus dans la liste (vieux d'un jour au moins :
+    /// une appli en cours d'ajout n'y est pas encore).
+    static func orphans(in folder: URL, keeping apps: [SignedApp], now: Date = Date()) -> [URL] {
+        guard !apps.isEmpty else { return [] }
+        let ids = Set(apps.map(\.id.uuidString))
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        return files.filter { f in
+            let name = String(f.lastPathComponent.prefix { $0 != "." })
+            guard UUID(uuidString: name) != nil, !ids.contains(name),
+                  let date = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return false }
+            return now.timeIntervalSince(date) > 86400
+        }
+    }
 
     /// Ajoute une ligne datée au journal (gardé sous 2 000 lignes).
     static func log(_ line: String) {
@@ -225,9 +316,10 @@ enum Store {
     }
 
     private static func trimLog() {
+        // Relire tout le journal à chaque ligne serait du gâchis : seulement quand il a grossi
+        guard let size = try? logURL.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 300_000 else { return }
         guard let text = try? String(contentsOf: logURL, encoding: .utf8) else { return }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        guard lines.count > 2500 else { return }
         try? lines.suffix(2000).joined(separator: "\n").write(to: logURL, atomically: true, encoding: .utf8)
     }
 }

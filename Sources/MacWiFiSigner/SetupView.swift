@@ -96,6 +96,7 @@ struct SetupView: View {
         Step(4, "L'appli à installer", done: model.setupInstalled) {
             if let a = model.setupApp {
                 Text(model.setupInstalled ? "\(a.name) est sur ton iPhone." : model.busy ? "\(a.name) : signature et installation…" : "\(a.name) est choisie. L'installation démarre toute seule quand les étapes 1 à 3 sont vertes.")
+                if let note = model.setupNote { Text(note).font(.callout).foregroundStyle(.secondary) }
                 if model.busy { ProgressView().controlSize(.small) }
                 if let e = model.setupError, !model.busy {
                     Text(e).font(.callout).foregroundStyle(.orange).textSelection(.enabled).lineLimit(8)

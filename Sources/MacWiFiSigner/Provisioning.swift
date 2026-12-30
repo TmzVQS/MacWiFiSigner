@@ -79,6 +79,16 @@ struct ProfileCache {
 
     var isEmpty: Bool { moved.isEmpty }
 
+    /// Cet identifiant appartient-il déjà à cette équipe ? (Xcode a un profil à ce nom exact.)
+    static func owns(bundleID: String, team: String, folders: [URL] = folders) -> Bool {
+        folders.contains { folder in
+            ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).contains {
+                guard $0.pathExtension == "mobileprovision", let p = Profile.read($0) else { return false }
+                return p.bundleID == bundleID && p.teamID == team
+            }
+        }
+    }
+
     /// La signature a échoué (pas d'Internet…) : l'ancien profil, encore valide, est remis en place.
     func restore() {
         for m in moved where !FileManager.default.fileExists(atPath: m.from.path) {

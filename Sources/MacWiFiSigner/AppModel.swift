@@ -7,7 +7,10 @@ import Observation
 final class AppModel {
     var config = Store.loadConfig()
     var state = Store.loadState()
-    var devices: [Device] = []
+    var devices: [Device] = [] { didSet { rememberFamilies() } }
+    /// iPhone ou iPad, par UDID : gardé d'un lancement à l'autre, la liste des appareils met du temps à arriver.
+    private(set) var families: [String: DeviceFamily] =
+        (UserDefaults.standard.dictionary(forKey: "typesAppareils") as? [String: String] ?? [:]).compactMapValues(DeviceFamily.init(rawValue:))
     var teams: [Team] = []
     var busy = false
     var loadingDevices = false
@@ -26,6 +29,8 @@ final class AppModel {
     var setupDeviceID: String?
     var setupAppID: UUID?
     var setupError: String?
+    /// Le .ipa déposé est une appli déjà suivie par son projet Xcode.
+    var setupNote: String?
     private var refreshingSetup = false
     private var pairingTried: Set<String> = []
     /// Une appli vient d'être choisie : elle s'installe dès que tout est prêt (une seule fois).
@@ -88,6 +93,14 @@ final class AppModel {
         }
     }
 
+    private func rememberFamilies() {
+        guard !devices.isEmpty else { return }
+        let all = families.merging(devices.map { ($0.udid, $0.family) }) { _, new in new }
+        guard all != families else { return }
+        families = all
+        UserDefaults.standard.set(all.mapValues(\.rawValue), forKey: "typesAppareils")
+    }
+
     // MARK: - Assistant
 
     var setupDevice: Device? {
@@ -135,9 +148,18 @@ final class AppModel {
     func importIPA(_ url: URL) {
         tab = 4
         setupError = nil
+        setupNote = nil
         Task {
             guard let info = await Task.detached(operation: { Builder.ipaInfo(url) }).value else {
                 setupError = "« \(url.lastPathComponent) » n'est pas un .ipa lisible."
+                return
+            }
+            // Le même programme, déjà suivi par son projet Xcode : on lui ajoute l'appareil, sans deuxième copie
+            if let project = Builder.trackedProject(bundleID: info.bundleID, config: config, state: state) {
+                setupNote = "\(project.name) est déjà suivie depuis son projet Xcode : c'est elle qui est installée, pour ne pas avoir l'appli en double."
+                setupAppID = project.id
+                installWhenReady = true
+                await refreshSetup()
                 return
             }
             let folder = Store.folder.appendingPathComponent("ipa", isDirectory: true)
@@ -166,13 +188,18 @@ final class AppModel {
         guard !busy, var app = setupApp, let team = app.teamID ?? setupTeam, let device = setupDevice else { return }
         installWhenReady = false
         setupError = nil
-        app.teamID = team
-        if app.bundleIDOverride == nil, let info = Builder.ipaInfo(URL(fileURLWithPath: app.path)) {
-            app.bundleIDOverride = Builder.personalBundleID(info.bundleID, team: team)
+        if app.kind == .ipa {
+            app.teamID = team
+            if app.bundleIDOverride == nil, let info = Builder.ipaInfo(URL(fileURLWithPath: app.path)) {
+                // Identifiant déjà à nous (appli installée depuis Xcode) : on le garde, sinon l'appareil aurait deux applis
+                app.bundleIDOverride = ProfileCache.owns(bundleID: info.bundleID, team: team)
+                    ? info.bundleID : Builder.personalBundleID(info.bundleID, team: team)
+            }
         }
-        if !app.devices.contains(device.udid) { app.devices.append(device.udid) }
+        // Un projet sans liste d'appareils vise déjà tous les appareils
+        if !app.devices.contains(device.udid), app.kind == .ipa || !app.devices.isEmpty { app.devices.append(device.udid) }
         upsert(app)
-        run(force: [app.id]) { outcome in
+        run(force: [app.id], only: [device.udid]) { outcome in
             if outcome.signed.isEmpty {
                 self.setupError = self.liveLog.last { $0.contains("✗") }
                     ?? "L'iPhone n'est plus joignable : déverrouille-le, puis réessaie."
@@ -183,6 +210,44 @@ final class AppModel {
     }
 
     // MARK: - Applis
+
+    /// Prépare une appli suivie sur GitHub : son .ipa est téléchargé pour en lire le nom et l'identifiant.
+    func appFromGitHub(_ link: String) async throws -> SignedApp {
+        let config = config, state = state, team = teams.first?.id
+        return try await Task.detached {
+            var app = SignedApp(name: "", kind: .ipa, path: "")
+            app.path = GitHubIPA.file(app.id).path
+            app.source = link.trimmingCharacters(in: .whitespacesAndNewlines)
+            _ = try GitHubIPA.refresh(app)
+            guard let info = Builder.ipaInfo(GitHubIPA.file(app.id)) else { throw GitHubIPA.Failure.unreadable }
+            if let project = Builder.trackedProject(bundleID: info.bundleID, config: config, state: state) {
+                GitHubIPA.delete(app.id)
+                throw AlreadyTracked(name: project.name)
+            }
+            // Déjà suivie comme simple fichier : c'est elle qui se mettra à jour, sans deuxième ligne
+            if var known = config.apps.first(where: {
+                $0.kind == .ipa && Builder.ipaInfo(URL(fileURLWithPath: GitHubIPA.current($0).path))?.bundleID == info.bundleID
+            }) {
+                GitHubIPA.delete(app.id)
+                known.source = app.source
+                return known
+            }
+            app.name = info.name
+            app.teamID = team
+            if let team {
+                app.bundleIDOverride = ProfileCache.owns(bundleID: info.bundleID, team: team)
+                    ? info.bundleID : Builder.personalBundleID(info.bundleID, team: team)
+            }
+            return app
+        }.value
+    }
+
+    struct AlreadyTracked: LocalizedError {
+        let name: String
+        var errorDescription: String? {
+            "\(name) est déjà suivie depuis son projet Xcode, qui se met à jour tout seul. Pour l'ajouter à un autre appareil : « Modifier » sur sa ligne."
+        }
+    }
 
     func save() {
         Store.saveConfig(config)
@@ -201,6 +266,22 @@ final class AppModel {
         state.records.removeAll { $0.appID == app.id }
         save(); Store.saveState(state); storeDates.state = Self.modified(Store.stateURL)
         try? FileManager.default.removeItem(at: Store.buildsURL.appendingPathComponent(app.id.uuidString))
+        GitHubIPA.delete(app.id)
+    }
+
+    /// Retire l'appli des iPhone ou des iPad ; elle quitte la liste quand il ne lui reste aucun appareil.
+    func remove(_ app: SignedApp, from family: DeviceFamily) {
+        guard let rest = AppGroups.removing(family, from: app, families: families) else { return remove(app) }
+        upsert(rest)
+        state.records.removeAll { $0.appID == app.id && !rest.devices.contains($0.deviceUDID) }
+        Store.saveState(state); storeDates.state = Self.modified(Store.stateURL)
+    }
+
+    func apps(in family: DeviceFamily) -> [SignedApp] { AppGroups.apps(config.apps, in: family, families: families) }
+
+    /// Appareils de ce type visés par l'appli.
+    func targets(_ app: SignedApp, in family: DeviceFamily) -> Set<String> {
+        Set(AppGroups.targets(app, families: families).filter { (families[$0] ?? .iPhone) == family })
     }
 
     func records(for app: SignedApp) -> [InstallRecord] {
@@ -209,12 +290,12 @@ final class AppModel {
 
     // MARK: - Signature
 
-    func run(force: Set<UUID>, then: (@MainActor (Signer.Outcome) -> Void)? = nil) {
+    func run(force: Set<UUID>, only: Set<String> = [], among: Set<UUID> = [], then: (@MainActor (Signer.Outcome) -> Void)? = nil) {
         guard !busy else { return }
         busy = true
         liveLog = []
         Task.detached {
-            let outcome = Signer.check(force: force) { line in
+            let outcome = Signer.check(force: force, only: only, among: among) { line in
                 Task { @MainActor in self.liveLog.append(line) }
             }
             await MainActor.run {

@@ -209,3 +209,97 @@ final class SetupTests: XCTestCase {
         XCTAssertNil(Builder.ipaInfo(dir.appendingPathComponent("absent.ipa")))
     }
 }
+
+final class GroupTests: XCTestCase {
+    let families: [String: DeviceFamily] = ["tel": .iPhone, "tab": .iPad]
+
+    func app(_ name: String, _ devices: [String], kind: SignedApp.Kind = .project, path: String = "/x") -> SignedApp {
+        var a = SignedApp(name: name, kind: kind, path: path)
+        a.devices = devices
+        return a
+    }
+
+    func testFamilies() {
+        XCTAssertEqual(DeviceFamily(model: "iPad Air (5th generation)"), .iPad)
+        XCTAssertEqual(DeviceFamily(model: "iPhone 17 Pro"), .iPhone)
+    }
+
+    func testAppsByFamily() {
+        let all = [app("Partout", []), app("Film", ["tab"]), app("Deux", ["tel", "tab"]), app("Vie", ["tel"])]
+        XCTAssertEqual(AppGroups.apps(all, in: .iPhone, families: families).map(\.name), ["Deux", "Partout", "Vie"])
+        XCTAssertEqual(AppGroups.apps(all, in: .iPad, families: families).map(\.name), ["Deux", "Film", "Partout"])
+        // Appareils pas encore connus : aucune appli ne disparaît de la liste
+        XCTAssertEqual(AppGroups.apps(all, in: .iPhone, families: [:]).count, 4)
+    }
+
+    func testRemoveFromOneFamily() {
+        XCTAssertEqual(AppGroups.removing(.iPad, from: app("a", ["tel", "tab"]), families: families)?.devices, ["tel"])
+        XCTAssertEqual(AppGroups.removing(.iPad, from: app("a", []), families: families)?.devices, ["tel"])
+        XCTAssertNil(AppGroups.removing(.iPad, from: app("a", ["tab"]), families: families))
+    }
+
+    func testIPAOfTrackedProject() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mws-\(UUID().uuidString).xcodeproj")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try "PRODUCT_BUNDLE_IDENTIFIER = com.x.demo;".write(to: dir.appendingPathComponent("project.pbxproj"), atomically: true, encoding: .utf8)
+        let project = app("Démo", [], path: dir.path), other = app("Autre", [])
+        var state = State()
+        state.records = [InstallRecord(appID: other.id, deviceUDID: "tel", deviceName: "i", installedAt: Date(), expiresAt: Date(), bundleID: "com.x.autre")]
+        let config = Config(apps: [app("Fichier", [], kind: .ipa), other, project])
+        XCTAssertEqual(Builder.trackedProject(bundleID: "com.x.demo", config: config, state: state)?.id, project.id)
+        XCTAssertEqual(Builder.trackedProject(bundleID: "com.x.autre", config: config, state: state)?.id, other.id)
+        XCTAssertNil(Builder.trackedProject(bundleID: "com.x.dem", config: config, state: state))
+    }
+}
+
+final class GitHubTests: XCTestCase {
+    func testLinks() {
+        for link in ["a/b", "github.com/a/b", "https://github.com/a/b/", "https://github.com/a/b.git", "https://github.com/a/b/releases/tag/v1"] {
+            XCTAssertEqual(GitHubIPA.parse(link), .init(repo: "a/b", asset: nil), link)
+        }
+        XCTAssertEqual(GitHubIPA.parse("https://github.com/a/b/releases/latest/download/X-iOS.ipa"), .init(repo: "a/b", asset: "X-iOS.ipa"))
+        for bad in ["", "a", "a/..", "https://exemple.com/a/b", "a b/c", "exemple.com/a/b"] { XCTAssertNil(GitHubIPA.parse(bad), bad) }
+    }
+
+    func testPicksNewestIPA() {
+        let url = "https://github.com/a/b/releases/download"
+        let json = Data("""
+        [{"tag_name":"v4","draft":false,"prerelease":true,"assets":[{"id":9,"name":"A.ipa","browser_download_url":"\(url)/v4/A.ipa"}]},
+         {"tag_name":"v3","assets":[{"id":1,"name":"a.apk","browser_download_url":"\(url)/v3/a.apk"}]},
+         {"tag_name":"v2","assets":[{"id":2,"name":"A.ipa","digest":"sha256:aa","browser_download_url":"\(url)/v2/A.ipa"},
+                                    {"id":3,"name":"B.ipa","updated_at":"hier","browser_download_url":"\(url)/v2/B.ipa"}]}]
+        """.utf8)
+        XCTAssertEqual(GitHubIPA.pick(json, asset: nil), .init(name: "A.ipa", url: "\(url)/v2/A.ipa", tag: "v2", stamp: "sha256:aa"))
+        XCTAssertEqual(GitHubIPA.pick(json, asset: "B.ipa")?.stamp, "3-hier")
+        XCTAssertNil(GitHubIPA.pick(json, asset: "C.ipa"))
+        XCTAssertNil(GitHubIPA.pick(Data("{}".utf8), asset: nil))
+    }
+
+    func testSourceIsSaved() throws {
+        var a = SignedApp(name: "a", kind: .ipa, path: "/x")
+        XCTAssertFalse(a.followsUpdates)
+        a.source = "a/b"
+        XCTAssertEqual(try JSONDecoder().decode(SignedApp.self, from: JSONEncoder().encode(a)).source, "a/b")
+        XCTAssertTrue(a.followsUpdates)
+    }
+
+    /// Vrai téléchargement depuis GitHub : MWS_LIVE=1 swift test --filter testLive
+    func testLive() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["MWS_LIVE"] == "1")
+        var a = SignedApp(name: "a", kind: .ipa, path: "/absent")
+        a.source = "https://github.com/TmzVQS/MeloDyx"
+        defer { GitHubIPA.delete(a.id) }
+        let card = try GitHubIPA.refresh(a)
+        XCTAssertFalse(card.version.isEmpty)
+        XCTAssertEqual(GitHubIPA.current(a).path, GitHubIPA.file(a.id).path)
+        var downloads = 0
+        XCTAssertEqual(try GitHubIPA.refresh(a) { _ in downloads += 1 }, card)
+        XCTAssertEqual(downloads, 0)
+        // Le .ipa d'une autre appli ne prend jamais la place
+        a.source = "TmzVQS/Monivie"
+        XCTAssertThrowsError(try GitHubIPA.refresh(a))
+        XCTAssertEqual(GitHubIPA.card(a.id), card)
+        print("LIVE", card)
+    }
+}

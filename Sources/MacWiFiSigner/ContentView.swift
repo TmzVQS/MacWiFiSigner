@@ -34,7 +34,7 @@ struct ContentView: View {
         }
         .sheet(item: $editing) { app in
             AppEditor(app: app) { saved in
-                if let saved { model.upsert(saved) }
+                if let saved { model.upsert(saved) } else if !model.config.apps.contains(where: { $0.id == app.id }) { GitHubIPA.delete(app.id) }
                 editing = nil
             }
             .environment(model)
@@ -74,13 +74,19 @@ struct ContentView: View {
 private struct AppsTab: View {
     @Environment(AppModel.self) private var model
     @Binding var editing: SignedApp?
+    @State private var addingFromGitHub = false
+    @State private var found: SignedApp?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Button("Ajouter un projet Xcode…") { pick(project: true) }
                 Button("Ajouter un .ipa…") { pick(project: false) }
+                Button("Ajouter depuis GitHub…") { addingFromGitHub = true }
                 Spacer()
+            }
+            .sheet(isPresented: $addingFromGitHub, onDismiss: { editing = found; found = nil }) {
+                GitHubSheet { found = $0; addingFromGitHub = false }.environment(model)
             }
             if model.config.apps.isEmpty {
                 ContentUnavailableView("Aucune appli",
@@ -88,7 +94,17 @@ private struct AppsTab: View {
                                        description: Text("Ajoute un projet Xcode (le tien, comme MeloDyx) ou un .ipa : Mac Wi-Fi Signer le signera de nouveau avant la fin des 7 jours."))
             } else {
                 List {
-                    ForEach(model.config.apps) { app in AppRow(app: app, editing: $editing) }
+                    ForEach(DeviceFamily.allCases) { family in
+                        let apps = model.apps(in: family)
+                        if !apps.isEmpty {
+                            Section {
+                                ForEach(apps) { app in AppRow(app: app, family: family, editing: $editing) }
+                            } header: {
+                                Label("\(family.rawValue) · \(apps.count) appli\(apps.count > 1 ? "s" : "")", systemImage: family.symbol)
+                                    .font(.title3.bold()).foregroundStyle(.primary).padding(.vertical, 4)
+                            }
+                        }
+                    }
                 }
                 .listStyle(.inset(alternatesRowBackgrounds: true))
             }
@@ -130,22 +146,26 @@ private struct AppsTab: View {
 private struct AppRow: View {
     @Environment(AppModel.self) private var model
     let app: SignedApp
+    let family: DeviceFamily
     @Binding var editing: SignedApp?
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: app.kind == .project ? "hammer.fill" : "shippingbox.fill")
                 .font(.title2).foregroundStyle(app.enabled ? Color.accentColor : .secondary).frame(width: 28)
+                .help(app.kind == .project ? "Compilée depuis son projet Xcode : les nouvelles versions peuvent arriver toutes seules"
+                                           : "Installée depuis un fichier .ipa : pour la mettre à jour, dépose le nouveau fichier dans l'assistant, ou donne son dépôt GitHub dans « Modifier »")
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(app.name).font(.headline)
                     if !app.enabled { Text("en pause").font(.caption).foregroundStyle(.secondary) }
                 }
-                Text(app.kind == .project ? "Projet \(app.scheme ?? "?") · \(app.configuration)" : "Fichier .ipa")
+                Text(app.kind == .project ? "Projet \(app.scheme ?? "?") · \(app.configuration)" : ipaText)
                     .font(.caption).foregroundStyle(.secondary)
-                Text((app.path as NSString).abbreviatingWithTildeInPath)
+                Text(app.source ?? (app.path as NSString).abbreviatingWithTildeInPath)
                     .font(.caption2).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
-                let records = model.records(for: app)
+                let targets = model.targets(app, in: family)
+                let records = model.records(for: app).filter { targets.contains($0.deviceUDID) }
                 if records.isEmpty {
                     Text("Pas encore installée par Mac Wi-Fi Signer").font(.caption).foregroundStyle(.orange)
                 }
@@ -159,15 +179,63 @@ private struct AppRow: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
-                Button("Signer maintenant") { model.run(force: [app.id]) }.disabled(model.busy)
+                Button("Signer maintenant") { model.run(force: [app.id], only: model.targets(app, in: family)) }.disabled(model.busy)
                 HStack {
+                    if app.followsUpdates {
+                        Button { model.run(force: [], among: [app.id]) } label: { Image(systemName: "arrow.clockwise") }
+                            .disabled(model.busy)
+                            .help("Chercher une nouvelle version maintenant, et l'installer s'il y en a une")
+                    }
                     Button("Modifier") { editing = app }
-                    Button(role: .destructive) { model.remove(app) } label: { Image(systemName: "trash") }
-                        .help("Retirer de la liste (l'appli reste sur l'iPhone jusqu'à la fin de sa signature)")
+                    Button(role: .destructive) { model.remove(app, from: family) } label: { Image(systemName: "trash") }
+                        .help("Retirer de cette liste (l'appli reste sur l'\(family.rawValue) jusqu'à la fin de sa signature)")
                 }
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private var ipaText: String {
+        guard app.source != nil else { return "Fichier .ipa" }
+        guard let card = GitHubIPA.card(app.id) else { return "Dernier .ipa de GitHub" }
+        return "Dernier .ipa de GitHub · version \(card.version)"
+    }
+}
+
+/// Demande le dépôt, télécharge son dernier .ipa, puis passe la main à la fiche de l'appli.
+private struct GitHubSheet: View {
+    @Environment(AppModel.self) private var model
+    let done: (SignedApp?) -> Void
+    @State private var link = ""
+    @State private var searching = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Suivre un .ipa sur GitHub").font(.title3.bold())
+            Text("Le dernier .ipa des releases du dépôt est installé, puis chaque nouvelle version arrive toute seule. Le dépôt doit être public.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("github.com/auteur/depot", text: $link).textFieldStyle(.roundedBorder).onSubmit(search).disabled(searching)
+            if let error { Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if searching { ProgressView().controlSize(.small); Text("Téléchargement…").foregroundStyle(.secondary) }
+                Spacer()
+                Button("Annuler") { done(nil) }.keyboardShortcut(.cancelAction).disabled(searching)
+                Button("Continuer", action: search).keyboardShortcut(.defaultAction).disabled(searching || GitHubIPA.parse(link) == nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 480)
+    }
+
+    private func search() {
+        guard !searching, GitHubIPA.parse(link) != nil else { return }
+        searching = true
+        error = nil
+        Task {
+            do { done(try await model.appFromGitHub(link)) } catch { self.error = error.localizedDescription }
+            searching = false
+        }
     }
 }
 
@@ -206,6 +274,14 @@ private struct AppEditor: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 if app.kind == .ipa {
+                    TextField("Dépôt GitHub (facultatif)", text: Binding(get: { app.source ?? "" },
+                                                                         set: { app.source = $0.isEmpty ? nil : $0 }),
+                              prompt: Text("github.com/auteur/depot"))
+                    Text("Le dernier .ipa publié dans ce dépôt est cherché toutes les 30 minutes et à chaque signature, puis installé tout seul.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let s = app.source, GitHubIPA.parse(s) == nil {
+                        Text("Ce lien n'est pas un dépôt GitHub.").font(.caption).foregroundStyle(.orange)
+                    }
                     TextField("Identifiant de bundle (facultatif)", text: Binding(get: { app.bundleIDOverride ?? "" },
                                                                                 set: { app.bundleIDOverride = $0.isEmpty ? nil : $0 }))
                     Text("Laisse vide pour garder celui du .ipa. Un compte gratuit ne peut pas reprendre l'identifiant d'un autre développeur : mets-en un à toi, par exemple com.tonnom.appli. Les extensions (widgets…) du .ipa sont retirées.")
@@ -235,7 +311,8 @@ private struct AppEditor: View {
                 Button("Enregistrer") { done(app) }
                     .keyboardShortcut(.defaultAction)
                     .disabled(app.name.isEmpty || (app.kind == .project && (app.scheme ?? "").isEmpty)
-                              || (app.kind == .ipa && (app.teamID ?? "").isEmpty))
+                              || (app.kind == .ipa && (app.teamID ?? "").isEmpty)
+                              || (app.source.map { GitHubIPA.parse($0) == nil } ?? false))
             }
         }
         .padding(20)

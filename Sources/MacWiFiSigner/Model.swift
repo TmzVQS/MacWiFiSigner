@@ -2,7 +2,7 @@ import Foundation
 
 /// Une appli à garder signée sur l'iPhone.
 struct SignedApp: Codable, Identifiable, Hashable {
-    enum CodingKeys: String, CodingKey { case id, name, kind, path, scheme, configuration, teamID, bundleIDOverride, enabled, gitPull, devices }
+    enum CodingKeys: String, CodingKey { case id, name, kind, path, scheme, configuration, teamID, bundleIDOverride, enabled, gitPull, devices, source }
     init(name: String, kind: Kind, path: String) { self.name = name; self.kind = kind; self.path = path }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -15,6 +15,7 @@ struct SignedApp: Codable, Identifiable, Hashable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         gitPull = try c.decodeIfPresent(Bool.self, forKey: .gitPull) ?? false
         devices = try c.decodeIfPresent([String].self, forKey: .devices) ?? []
+        source = try c.decodeIfPresent(String.self, forKey: .source)
     }
 
     enum Kind: String, Codable { case project, ipa }
@@ -34,6 +35,10 @@ struct SignedApp: Codable, Identifiable, Hashable {
     var enabled = true
     /// Récupérer le code à jour (git pull) avant de compiler : les nouvelles versions arrivent toutes seules.
     var gitPull = false
+    /// Dépôt GitHub où chercher le dernier .ipa (.ipa seulement).
+    var source: String?
+    /// Les nouvelles versions arrivent toutes seules.
+    var followsUpdates: Bool { kind == .project ? gitPull : source != nil }
     /// Appareils visés (identifiants matériels) ; vide = tous les iPhone et iPad jumelés.
     var devices: [String] = []
 }
@@ -77,6 +82,30 @@ struct Settings: Codable, Hashable {
 struct Config: Codable {
     var apps: [SignedApp] = []
     var settings = Settings()
+}
+
+/// Range les applis par type d'appareil. `families` : type de chaque appareil connu, par UDID.
+enum AppGroups {
+    /// Appareils visés par une appli (liste vide = tous ceux qu'on connaît).
+    static func targets(_ app: SignedApp, families: [String: DeviceFamily]) -> [String] {
+        app.devices.isEmpty ? families.keys.sorted() : app.devices
+    }
+
+    static func apps(_ apps: [SignedApp], in family: DeviceFamily, families: [String: DeviceFamily]) -> [SignedApp] {
+        apps.filter { app in
+            let t = targets(app, families: families)
+            // Aucun appareil connu : l'appli reste visible, côté iPhone
+            return t.isEmpty ? family == .iPhone : t.contains { (families[$0] ?? .iPhone) == family }
+        }
+        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// L'appli sans les appareils de ce type ; nil s'il ne lui en reste aucun.
+    static func removing(_ family: DeviceFamily, from app: SignedApp, families: [String: DeviceFamily]) -> SignedApp? {
+        var rest = app
+        rest.devices = targets(app, families: families).filter { (families[$0] ?? .iPhone) != family }
+        return rest.devices.isEmpty ? nil : rest
+    }
 }
 
 struct State: Codable {

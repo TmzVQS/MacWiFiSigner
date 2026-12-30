@@ -16,6 +16,7 @@ struct Device: Identifiable, Hashable {
     let developerMode: String
 
     var id: String { udid }
+    var family: DeviceFamily { DeviceFamily(model: model) }
     var reachable: Bool { !transport.isEmpty && tunnelState != "unavailable" }
     var overWiFi: Bool { transport == "localNetwork" }
 
@@ -25,6 +26,15 @@ struct Device: Identifiable, Hashable {
         if developerMode == "disabled" { return "mode développeur désactivé" }
         return overWiFi ? "joignable en Wi-Fi" : "branché par câble"
     }
+}
+
+/// iPhone ou iPad : les deux parties de l'onglet « Applis ».
+enum DeviceFamily: String, CaseIterable, Identifiable {
+    case iPhone, iPad
+    var id: String { rawValue }
+    var symbol: String { self == .iPad ? "ipad" : "iphone" }
+
+    init(model: String) { self = model.lowercased().contains("ipad") ? .iPad : .iPhone }
 }
 
 enum Devices {

@@ -18,8 +18,10 @@ enum Signer {
     }
 
     /// `force` : applis à signer même si leur profil est encore valide (bouton « Signer maintenant »).
+    /// `among` : ne regarder que ces applis (vide = toutes).
+    /// `only` : seulement sur ces appareils (vide = tous ceux de l'appli).
     @discardableResult
-    static func check(force: Set<UUID> = [], log: @escaping (String) -> Void = { _ in }) -> Outcome {
+    static func check(force: Set<UUID> = [], only: Set<String> = [], among: Set<UUID> = [], log: @escaping (String) -> Void = { _ in }) -> Outcome {
         let say: (String) -> Void = { line in Store.log(line); log(line) }
         guard let lock = Lock.acquire() else {
             say("Une signature est déjà en cours.")
@@ -33,8 +35,10 @@ enum Signer {
         let everyDays = config.settings.renewEveryDays
         let devices = Devices.list()
 
-        for app in config.apps where app.enabled || force.contains(app.id) {
-            let wanted = devices.filter { app.devices.isEmpty || app.devices.contains($0.udid) }
+        for app in config.apps where force.contains(app.id) || (among.isEmpty ? app.enabled : among.contains(app.id)) {
+            let wanted = devices.filter {
+                (app.devices.isEmpty || app.devices.contains($0.udid)) && (only.isEmpty || only.contains($0.udid))
+            }
             // Nouvelle version du code sur GitHub : installée tout de suite, sans attendre le renouvellement
             var update = false
             var head: String?
@@ -46,6 +50,16 @@ enum Signer {
                     // Première fois : la version installée est considérée à jour
                     state.builtCommits = (state.builtCommits ?? [:]).merging([app.id.uuidString: h]) { _, n in n }
                     Store.saveState(state)
+                }
+            }
+            // Un .ipa suivi sur GitHub : le dernier publié est téléchargé, puis installé comme une nouvelle version
+            if app.kind == .ipa, app.source != nil, !wanted.isEmpty {
+                do {
+                    let card = try GitHubIPA.refresh(app) { say("\(app.name) : \($0)") }
+                    head = card.stamp
+                    update = state.builtCommits?[app.id.uuidString] != card.stamp
+                } catch {
+                    say("\(app.name) : \(error.localizedDescription) Le .ipa déjà là est gardé.")
                 }
             }
             if update { say("Nouvelle version de \(app.name) disponible.") }
@@ -89,7 +103,7 @@ enum Signer {
             let fresh = known.first.map { ($0.profileCreatedAt ?? .distantPast).timeIntervalSinceNow > -12 * 3600 } ?? true
             let old = fresh || locked ? ProfileCache() : ProfileCache.setAside(bundleID: known[0].bundleID)
             do {
-                product = try Builder.build(app, for: first, log: { say("  \($0)") })
+                product = try Builder.build(GitHubIPA.current(app), for: first, log: { say("  \($0)") })
                 old.discard()
             } catch {
                 old.restore()

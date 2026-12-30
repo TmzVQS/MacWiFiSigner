@@ -130,6 +130,17 @@ enum Builder {
                        bundleID: id, version: plistValue(info, "CFBundleShortVersionString") ?? "")
     }
 
+    /// Le projet Xcode déjà suivi qui donne cette même appli : installer le .ipa à côté ferait un doublon.
+    static func trackedProject(bundleID: String, config: Config, state: State) -> SignedApp? {
+        config.apps.first { app in
+            guard app.kind == .project else { return false }
+            if state.records.contains(where: { $0.appID == app.id && $0.bundleID == bundleID }) { return true }
+            let file = URL(fileURLWithPath: (app.path as NSString).expandingTildeInPath).appendingPathComponent("project.pbxproj")
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { return false }
+            return text.contains("PRODUCT_BUNDLE_IDENTIFIER = \(bundleID);") || text.contains("PRODUCT_BUNDLE_IDENTIFIER = \"\(bundleID)\";")
+        }
+    }
+
     /// Identifiant propre à l'équipe : celui de l'auteur est déjà pris chez Apple.
     static func personalBundleID(_ original: String, team: String) -> String {
         let suffix = "." + team.lowercased()

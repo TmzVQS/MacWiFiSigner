@@ -8,8 +8,20 @@ enum Signer {
         var signed: [String] = []
         var failed: [String] = []
         var waiting: [String] = []
+        /// Applis dont la dernière version n'a pas pu être cherchée.
+        var unchecked: [String] = []
         /// Pourquoi rien n'a pu être vérifié.
         var note: String?
+        /// Réponse au bouton « Chercher les mises à jour » : jamais « à jour » sans l'avoir vérifié.
+        var report: String {
+            if let note { return note }
+            var parts: [String] = []
+            if !signed.isEmpty { parts.append("Installée : " + signed.joined(separator: ", ") + ".") }
+            if !failed.isEmpty { parts.append("Échec : " + failed.joined(separator: ", ") + ".") }
+            if !waiting.isEmpty { parts.append("En attente : " + waiting.joined(separator: ", ") + ".") }
+            if !unchecked.isEmpty { parts.append("Pas pu vérifier : " + unchecked.joined(separator: ", ") + ".") }
+            return parts.isEmpty ? "Aucune mise à jour à installer." : parts.joined(separator: " ")
+        }
         var summary: String {
             if let note { return note }
             var parts: [String] = []
@@ -53,12 +65,16 @@ enum Signer {
             var head: String?
             if app.kind == .project, app.gitPull {
                 head = Builder.remoteHead(projectPath: app.path)
+                if head == nil { outcome.unchecked.append(app.name) }
             } else if app.kind == .ipa, app.source != nil, !wanted.isEmpty {
                 do {
                     head = try GitHubIPA.refresh(app) { say("\(app.name) : \($0)") }.stamp
                 } catch {
                     say("\(app.name) : \(error.localizedDescription) Le .ipa déjà là est gardé.")
+                    outcome.unchecked.append(app.name)
                 }
+            } else if app.kind == .ipa, app.source != nil {
+                outcome.unchecked.append("\(app.name) (appareil introuvable)")
             }
             // Appareil par appareil : l'iPad éteint aura la mise à jour plus tard, même si l'iPhone l'a déjà
             let outdated = Set(wanted.filter { d in

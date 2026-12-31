@@ -15,6 +15,8 @@ final class AppModel {
     var busy = false
     var loadingDevices = false
     var liveLog: [String] = []
+    /// Résultat de la dernière recherche de mises à jour demandée à la main.
+    var updateReport: String?
     var agentInstalled = Agent.isInstalled
     var agentError: String?
     /// Onglet affiché ; l'assistant tant qu'aucune appli n'est ajoutée.
@@ -382,12 +384,14 @@ final class AppModel {
         }
         busy = true
         liveLog = []
+        updateReport = nil
         Task.detached {
             let outcome = Signer.check(force: force, only: only, among: among) { line in
                 Task { @MainActor in self.liveLog.append(line) }
             }
             await MainActor.run {
                 self.liveLog.append(outcome.summary)
+                if force.isEmpty { self.updateReport = "Vérifié à \(Date().formatted(date: .omitted, time: .shortened)). \(outcome.report)" }
                 self.state = Store.loadState()
                 self.busy = false
                 self.storeDates.state = Self.modified(Store.stateURL)

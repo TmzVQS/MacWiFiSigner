@@ -93,7 +93,7 @@ struct ContentView: View {
                     .disabled(model.loadingDevices)
                     .help("Chercher de nouveau les appareils")
             } else {
-                Button { model.run(force: []) } label: { Label("Tout vérifier", systemImage: "arrow.clockwise") }
+                Button { model.run(force: []) } label: { Label("Chercher les mises à jour", systemImage: "arrow.clockwise") }
                     .disabled(model.busy)
                     .help("Chercher les nouvelles versions et renouveler ce qui doit l'être")
             }
@@ -174,16 +174,22 @@ private struct StatusPanel: View {
                 if let e = model.agentError { Text(e).font(.caption).foregroundStyle(.red) }
             }
             Spacer(minLength: 12)
-            Toggle("Automatique", isOn: Binding(get: { model.agentInstalled }, set: { model.setAgent($0) }))
-                .toggleStyle(.switch)
-                .help("Vérifie toutes les 30 minutes, même fenêtre fermée, s'il faut renouveler ou mettre à jour une appli.")
+            VStack(alignment: .trailing, spacing: 12) {
+                Toggle("Automatique", isOn: Binding(get: { model.agentInstalled }, set: { model.setAgent($0) }))
+                    .toggleStyle(.switch)
+                    .help("Vérifie toutes les 30 minutes, même fenêtre fermée, s'il faut renouveler ou mettre à jour une appli.")
+                Button { model.run(force: []) } label: { Label("Chercher les mises à jour", systemImage: "arrow.clockwise") }
+                    .glassButton().disabled(model.busy)
+                    .help("Chercher une nouvelle version de toutes les applis et l'installer")
+            }
+            .fixedSize()
         }
         .padding(18)
         .glassPanel(tint: color)
     }
 
     private var title: String {
-        if model.busy { return "Signature en cours…" }
+        if model.busy { return model.liveLog.contains { $0.contains("▸") } ? "Signature en cours…" : "Vérification en cours…" }
         if !model.accountConnected { return "Compte Apple déconnecté" }
         if failure != nil { return "Une appli n'a pas pu être installée" }
         if expired { return "Une appli a expiré" }
@@ -194,7 +200,7 @@ private struct StatusPanel: View {
         if model.busy { return model.liveLog.last?.trimmingCharacters(in: .whitespaces) ?? "Recherche des appareils…" }
         if !model.accountConnected { return "Reconnecte-le dans Xcode, sinon les applis ne pourront plus être prolongées." }
         // Demandé à la main et rien n'a pu être fait : le dire, au lieu de « tout est en ordre »
-        return failure ?? (model.liveLog.last.flatMap { $0.hasPrefix("Rien à faire") || $0.hasPrefix("signée") ? nil : $0 }) ?? model.nextExpiryText
+        return failure ?? model.updateReport.map { "\($0)\n\(model.nextExpiryText)" } ?? (model.liveLog.last.flatMap { $0.hasPrefix("Rien à faire") || $0.hasPrefix("signée") ? nil : $0 }) ?? model.nextExpiryText
     }
 }
 

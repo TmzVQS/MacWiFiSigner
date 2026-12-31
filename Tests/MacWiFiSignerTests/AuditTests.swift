@@ -125,4 +125,16 @@ final class StateTests: XCTestCase {
         XCTAssertTrue(Signer.check().summary.contains("déjà en cours"))
         lock?.release()
     }
+
+    /// Le bouton « Chercher les mises à jour » ne dit pas « rien à installer » quand une appli n'a pas pu être vérifiée.
+    func testUpdateReport() {
+        var o = Signer.Outcome()
+        XCTAssertEqual(o.report, "Aucune mise à jour à installer.")
+        o.unchecked = ["Moni-vie"]
+        XCTAssertEqual(o.report, "Pas pu vérifier : Moni-vie.")
+        o.signed = ["Bibli (iPhone)"]
+        XCTAssertEqual(o.report, "Installée : Bibli (iPhone). Pas pu vérifier : Moni-vie.")
+        o.note = "Aucun iPhone ou iPad trouvé."
+        XCTAssertEqual(o.report, "Aucun iPhone ou iPad trouvé.")
+    }
 }

@@ -143,6 +143,31 @@ final class ParsingTests: XCTestCase {
         XCTAssertTrue(text.contains("DEVELOPMENT_TEAM = A1B2C3D4E5;"))
     }
 
+    func testStubProjectAsksForRights() throws {
+        XCTAssertFalse(StubProject.pbxproj(bundleID: "a.b", team: "T").contains("CODE_SIGN_ENTITLEMENTS"))
+        XCTAssertTrue(StubProject.pbxproj(bundleID: "a.b", team: "T", entitlements: true).contains("CODE_SIGN_ENTITLEMENTS = Coquille.entitlements;"))
+    }
+
+    func testExtensionIDsFollowTheApp() {
+        XCTAssertEqual(Builder.extensionBundleID("com.x.demo.widget", original: "com.x.demo", new: "com.x.demo.abc"), "com.x.demo.abc.widget")
+        XCTAssertEqual(Builder.extensionBundleID("com.x.demo.widget", original: "com.x.demo", new: "com.x.demo"), "com.x.demo.widget")
+        XCTAssertNil(Builder.extensionBundleID("com.x.demowidget", original: "com.x.demo", new: "a.b"))
+        XCTAssertNil(Builder.extensionBundleID("com.y.widget", original: "com.x.demo", new: "a.b"))
+    }
+
+    func testProfileEndsWithTheFirst() {
+        func p(_ id: String, _ t: Double) -> Profile { Profile(name: "", teamID: "T", creation: Date(timeIntervalSince1970: t - 7), expiration: Date(timeIntervalSince1970: t), appIdentifier: "T." + id, entitlements: [:], devices: []) }
+        let both = p("app", 100).limited(by: p("app.widget", 50))
+        XCTAssertEqual(both.expiration, Date(timeIntervalSince1970: 50)); XCTAssertEqual(both.creation, Date(timeIntervalSince1970: 43)); XCTAssertEqual(both.bundleID, "app")
+        XCTAssertEqual(p("app", 100).limited(by: p("app.widget", 200)).expiration, Date(timeIntervalSince1970: 100))
+    }
+
+    func testRightsKeptOnlyIfGranted() {
+        let p = Profile(name: "", teamID: "T", creation: nil, expiration: Date(), appIdentifier: "T.a", entitlements: ["com.apple.developer.healthkit": true, "keychain-access-groups": ["T.*"]], devices: [])
+        let e = Builder.signingEntitlements(p, wanted: ["com.apple.developer.healthkit": true, "com.apple.developer.homekit": true])
+        XCTAssertEqual(e["com.apple.developer.healthkit"] as? Bool, true); XCTAssertNil(e["com.apple.developer.homekit"])
+    }
+
     func testStateUpsertReplaces() {
         var s = State()
         let id = UUID()
@@ -202,10 +227,14 @@ final class SetupTests: XCTestCase {
             try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": id, "CFBundleName": "Démo", "CFBundleShortVersionString": "2.1"], format: .binary, options: 0).write(to: url)
         }
         try write("com.x.watch", app.appendingPathComponent("Info.plist"))
+        let widget = dir.appendingPathComponent("Payload/Demo.app/PlugIns/W.appex")
+        try fm.createDirectory(at: widget, withIntermediateDirectories: true)
+        try write("com.x.demo.w", widget.appendingPathComponent("Info.plist"))
         try write("com.x.demo", dir.appendingPathComponent("Payload/Demo.app/Info.plist"))
         let ipa = dir.appendingPathComponent("a.ipa")
         XCTAssertTrue(Shell.run("/usr/bin/zip", ["-qr", ipa.path, "Payload"], cwd: dir).ok)
         XCTAssertEqual(Builder.ipaInfo(ipa), .init(name: "Démo", bundleID: "com.x.demo", version: "2.1"))
+        XCTAssertEqual(Builder.extensionIDs(in: ipa), ["com.x.demo.w"])
         XCTAssertNil(Builder.ipaInfo(dir.appendingPathComponent("absent.ipa")))
     }
 }
@@ -308,5 +337,24 @@ final class GitHubTests: XCTestCase {
         XCTAssertThrowsError(try GitHubIPA.refresh(a))
         XCTAssertEqual(GitHubIPA.card(a.id), card)
         print("LIVE", card)
+    }
+}
+
+/// Essai réel, seulement sur demande : MWS_IPA=chemin MWS_BUNDLE=identifiant MWS_TEAM=équipe [MWS_DEVICE=udid] swift test --filter LiveIPATests
+final class LiveIPATests: XCTestCase {
+    func testSignsAndInstalls() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let ipa = env["MWS_IPA"], let team = env["MWS_TEAM"] else { throw XCTSkip("pas demandé") }
+        var app = SignedApp(name: "Essai", kind: .ipa, path: ipa)
+        app.teamID = team; app.bundleIDOverride = env["MWS_BUNDLE"]
+        let device = env["MWS_DEVICE"].flatMap { u in Devices.list().first { $0.udid == u } }
+        defer { try? FileManager.default.removeItem(at: Store.buildsURL.appendingPathComponent(app.id.uuidString)) }
+        let p = try Builder.build(app, for: device, log: { print("  " + $0) })
+        XCTAssertEqual(p.extensions.count, Builder.extensionIDs(in: URL(fileURLWithPath: ipa)).count)
+        for b in [p.app] + Builder.extensions(of: p.app) {
+            print(b.lastPathComponent, Shell.run("/usr/bin/codesign", ["-d", "--entitlements", "-", b.path], timeout: 30).output)
+        }
+        XCTAssertTrue(Shell.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", p.app.path], timeout: 60).ok)
+        if let device { let r = Devices.install(p.app, on: device); XCTAssertTrue(r.ok, r.output) }
     }
 }

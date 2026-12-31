@@ -21,7 +21,10 @@ enum Builder {
     /// Une appli construite, avec la date de fin de son profil.
     struct Product {
         let app: URL
-        let profile: Profile
+        /// Celui de l'appli, avec la date de fin la plus proche s'il y a des extensions.
+        var profile: Profile
+        /// Identifiants des extensions signées avec elle.
+        var extensions: [String] = []
     }
 
     typealias Log = (String) -> Void
@@ -73,7 +76,8 @@ enum Builder {
         })
         guard r.ok else { throw Failure.build(r.tail(15)) }
         guard let app = firstApp(in: products) else { throw Failure.noProduct }
-        guard let profile = Profile.of(app: app) else { throw Failure.noProfile }
+        guard var profile = Profile.of(app: app) else { throw Failure.noProfile }
+        for p in extensions(of: app).compactMap(Profile.of(app:)) { profile = profile.limited(by: p) }
         return Product(app: app, profile: profile)
     }
 
@@ -174,6 +178,8 @@ enum Builder {
         }
         let work = Store.buildsURL.appendingPathComponent(item.id.uuidString, isDirectory: true)
         let unpacked = work.appendingPathComponent("ipa", isDirectory: true)
+        // Coquilles des versions jusqu'à la 1.4 : une par appli, plus utilisées
+        for old in ["coquille", "coquille-build"] { try? FileManager.default.removeItem(at: work.appendingPathComponent(old)) }
         try? FileManager.default.removeItem(at: unpacked)
         try FileManager.default.createDirectory(at: unpacked, withIntermediateDirectories: true)
 
@@ -187,45 +193,125 @@ enum Builder {
         let bundleID = item.bundleIDOverride.flatMap { $0.isEmpty ? nil : $0 } ?? original
         guard !bundleID.isEmpty else { throw Failure.ipa("identifiant de bundle introuvable") }
 
+        // Montre (compagnon) et extensions d'un autre genre : pas de profil possible par ce chemin.
+        for extra in ["Watch", "Extensions"] { try? FileManager.default.removeItem(at: app.appendingPathComponent(extra)) }
+
         log("Profil pour \(bundleID)…")
-        let stub = try stubApp(bundleID: bundleID, team: team, device: device, work: work, log: log)
+        let wanted = wantedEntitlements(app)
+        let stub = try stubApp(bundleID: bundleID, team: team, entitlements: wanted, device: device, work: work, log: log)
         guard let profile = Profile.of(app: stub) else { throw Failure.noProfile }
         let identity = try signingIdentity(of: stub)
 
-        // Les extensions (widgets, partage…) demanderaient chacune leur propre identifiant :
-        // un compte gratuit en a trop peu. On les retire, comme le propose AltStore.
-        for extra in ["PlugIns", "Watch", "Extensions"] {
-            try? FileManager.default.removeItem(at: app.appendingPathComponent(extra))
-        }
-        if bundleID != original {
-            Shell.run("/usr/bin/plutil", ["-replace", "CFBundleIdentifier", "-string", bundleID, info.path])
-        }
-        try? FileManager.default.removeItem(at: app.appendingPathComponent("embedded.mobileprovision"))
-        try FileManager.default.copyItem(at: stub.appendingPathComponent("embedded.mobileprovision"),
-                                         to: app.appendingPathComponent("embedded.mobileprovision"))
-
-        let entitlementsURL = work.appendingPathComponent("entitlements.plist")
-        let ent = signingEntitlements(profile)
-        let data = try PropertyListSerialization.data(fromPropertyList: ent, format: .xml, options: 0)
-        try data.write(to: entitlementsURL)
-
-        log("Signature…")
-        // D'abord ce qui est imbriqué (bibliothèques, frameworks), puis l'appli elle-même.
-        let frameworks = app.appendingPathComponent("Frameworks")
-        if let items = try? FileManager.default.contentsOfDirectory(at: frameworks, includingPropertiesForKeys: nil) {
-            for f in items where ["framework", "dylib"].contains(f.pathExtension) {
-                let r = Shell.run("/usr/bin/codesign", ["--force", "--sign", identity, "--timestamp=none", f.path], timeout: 300)
-                guard r.ok else { throw Failure.sign(r.tail(3)) }
+        // Widgets, partage… : chacun a son identifiant et son profil. Si Apple en refuse un (10 identifiants par semaine
+        // avec un compte gratuit), l'appli s'installe sans lui.
+        var product = Product(app: app, profile: profile)
+        for ext in extensions(of: app) {
+            let name = ext.deletingPathExtension().lastPathComponent
+            do {
+                guard let own = plistValue(ext.appendingPathComponent("Info.plist"), "CFBundleIdentifier"),
+                      let id = extensionBundleID(own, original: original, new: bundleID) else { throw Failure.ipa("identifiant de \(name) inattendu") }
+                log("Profil pour \(id)…")
+                let need = wantedEntitlements(ext)
+                let extStub = try stubApp(bundleID: id, team: team, entitlements: need, device: device, work: work, log: log)
+                guard let p = Profile.of(app: extStub) else { throw Failure.noProfile }
+                // Le trousseau de l'appli en premier : l'extension y retrouve la connexion sans rien d'autre à configurer.
+                var ent = signingEntitlements(p, wanted: need)
+                ent["keychain-access-groups"] = ["\(p.teamID).\(bundleID)", "\(p.teamID).\(id)"]
+                if id != own { setBundleID(id, in: ext) }
+                try sign(ext, profileFrom: extStub, entitlements: ent, identity: signingIdentity(of: extStub), work: work)
+                product.extensions.append(id)
+                product.profile = product.profile.limited(by: p)
+            } catch {
+                if Xcode.screenLocked { throw error }
+                try? FileManager.default.removeItem(at: ext)
+                log("\(name) retirée, l'appli s'installe sans elle : \(firstLine(error.localizedDescription))")
             }
         }
-        let r = Shell.run("/usr/bin/codesign", ["--force", "--sign", identity, "--timestamp=none",
-                                                "--entitlements", entitlementsURL.path, app.path], timeout: 600)
+        if bundleID != original { setBundleID(bundleID, in: app) }
+        log("Signature…")
+        try sign(app, profileFrom: stub, entitlements: signingEntitlements(profile, wanted: wanted), identity: identity, work: work)
+        return product
+    }
+
+    /// Les extensions que l'appli contient (« PlugIns/*.appex »), et rien d'autre dans ce dossier.
+    static func extensions(of app: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: app.appendingPathComponent("PlugIns"), includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "appex" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Une extension du .ipa n'a pas encore de profil : il faudra le compte Apple, donc un Mac déverrouillé.
+    static func needsNewProfile(_ item: SignedApp) -> Bool {
+        guard item.kind == .ipa, let team = item.teamID else { return false }
+        let ipa = URL(fileURLWithPath: (item.path as NSString).expandingTildeInPath)
+        guard let original = ipaInfo(ipa)?.bundleID else { return false }
+        let new = item.bundleIDOverride.flatMap { $0.isEmpty ? nil : $0 } ?? original
+        return extensionIDs(in: ipa).compactMap { extensionBundleID($0, original: original, new: new) }.contains { !ProfileCache.owns(bundleID: $0, team: team) }
+    }
+
+    /// Identifiants des extensions d'un .ipa, sans l'ouvrir en entier.
+    static func extensionIDs(in ipa: URL) -> [String] {
+        let list = Shell.run("/usr/bin/unzip", ["-Z1", ipa.path], timeout: 60)
+        return list.output.split(separator: "\n").map(String.init).filter {
+            let p = $0.split(separator: "/")
+            return p.count == 5 && p[0] == "Payload" && p[2] == "PlugIns" && p[3].hasSuffix(".appex") && p[4] == "Info.plist"
+        }.compactMap { entry in
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mws-ext-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            guard Shell.run("/usr/bin/unzip", ["-q", "-j", ipa.path, entry, "-d", tmp.path], timeout: 60).ok else { return nil }
+            return plistValue(tmp.appendingPathComponent("Info.plist"), "CFBundleIdentifier")
+        }
+    }
+
+    /// iOS exige que l'identifiant d'une extension commence par celui de l'appli : « com.a.appli.widget » suit « com.a.appli ».
+    static func extensionBundleID(_ id: String, original: String, new: String) -> String? {
+        guard id.hasPrefix(original + "."), id.count > original.count + 1 else { return nil }
+        return new + id.dropFirst(original.count)
+    }
+
+    private static func setBundleID(_ id: String, in bundle: URL) {
+        Shell.run("/usr/bin/plutil", ["-replace", "CFBundleIdentifier", "-string", id, bundle.appendingPathComponent("Info.plist").path])
+    }
+
+    private static func firstLine(_ s: String) -> String {
+        let l = s.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        return l.first { $0.contains("error:") } ?? l.first { $0.hasPrefix("➜") } ?? l.first ?? s
+    }
+
+    /// Signe une appli ou une extension avec son profil : d'abord ce qui est imbriqué (bibliothèques, frameworks), puis elle.
+    private static func sign(_ bundle: URL, profileFrom stub: URL, entitlements: [String: Any], identity: String, work: URL) throws {
+        let target = bundle.appendingPathComponent("embedded.mobileprovision")
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.copyItem(at: stub.appendingPathComponent("embedded.mobileprovision"), to: target)
+        let file = work.appendingPathComponent("entitlements.plist")
+        try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0).write(to: file)
+        let frameworks = bundle.appendingPathComponent("Frameworks")
+        for f in (try? FileManager.default.contentsOfDirectory(at: frameworks, includingPropertiesForKeys: nil)) ?? []
+        where ["framework", "dylib"].contains(f.pathExtension) {
+            let r = Shell.run("/usr/bin/codesign", ["--force", "--sign", identity, "--timestamp=none", f.path], timeout: 300)
+            guard r.ok else { throw Failure.sign(r.tail(3)) }
+        }
+        let r = Shell.run("/usr/bin/codesign", ["--force", "--sign", identity, "--timestamp=none", "--entitlements", file.path, bundle.path], timeout: 600)
         guard r.ok else { throw Failure.sign(r.tail(3)) }
-        return Product(app: app, profile: profile)
+    }
+
+    /// Ce qu'une appli peut demander en plus avec un compte gratuit (Santé, Maison…). Le reste (notifications push, iCloud,
+    /// groupes d'applis, qui portent le nom de l'auteur) ne peut pas suivre.
+    static let allowed: Set<String> = [
+        "com.apple.developer.healthkit", "com.apple.developer.healthkit.access", "com.apple.developer.healthkit.background-delivery",
+        "com.apple.developer.homekit", "com.apple.developer.default-data-protection",
+    ]
+
+    /// Les droits inscrits dans le .ipa par son auteur, réduits à ceux qu'un compte gratuit accepte.
+    static func wantedEntitlements(_ bundle: URL) -> [String: Any] {
+        let r = Shell.run("/usr/bin/codesign", ["-d", "--entitlements", "-", "--xml", bundle.path], timeout: 60)
+        guard r.ok, let s = r.output.range(of: "<?xml"), let e = r.output.range(of: "</plist>"),
+              let p = try? PropertyListSerialization.propertyList(from: Data(r.output[s.lowerBound..<e.upperBound].utf8), format: nil) as? [String: Any]
+        else { return [:] }
+        return p.filter { allowed.contains($0.key) }
     }
 
     /// Droits à mettre dans la signature : ceux du profil, sans les jokers.
-    static func signingEntitlements(_ profile: Profile) -> [String: Any] {
+    static func signingEntitlements(_ profile: Profile, wanted: [String: Any] = [:]) -> [String: Any] {
         var ent: [String: Any] = [:]
         for (k, v) in profile.entitlements {
             if let s = v as? String, s.contains("*") { continue }
@@ -235,22 +321,31 @@ enum Builder {
             }
             ent[k] = v
         }
+        // La valeur voulue par l'appli, si Apple a accordé ce droit
+        for (k, v) in wanted where profile.entitlements[k] != nil { ent[k] = v }
         ent["application-identifier"] = profile.appIdentifier
         ent["com.apple.developer.team-identifier"] = profile.teamID
         return ent
     }
 
     /// Construit (ou reconstruit) le projet coquille pour obtenir un profil à jour.
-    static func stubApp(bundleID: String, team: String, device: Device?, work: URL, log: @escaping Log) throws -> URL {
-        let dir = work.appendingPathComponent("coquille", isDirectory: true)
-        try StubProject.write(to: dir, bundleID: bundleID, team: team)
-        let derived = work.appendingPathComponent("coquille-build", isDirectory: true)
+    static func stubApp(bundleID: String, team: String, entitlements: [String: Any] = [:], device: Device?, work: URL, log: @escaping Log) throws -> URL {
+        // Un dossier par identifiant : la coquille de l'appli sert encore après celle du widget
+        let dir = work.appendingPathComponent("coquilles/\(bundleID)", isDirectory: true)
+        try StubProject.write(to: dir, bundleID: bundleID, team: team, entitlements: entitlements)
+        let derived = dir.appendingPathComponent("build", isDirectory: true)
+        try? FileManager.default.removeItem(at: derived.appendingPathComponent("Build/Products"))
         let r = xcodebuild(["-project", dir.appendingPathComponent("Coquille.xcodeproj").path,
                                              "-scheme", "Coquille", "-configuration", "Release",
                                              "-destination", device.map { "id=\($0.udid)" } ?? "generic/platform=iOS",
                                              "-derivedDataPath", derived.path,
                                              "build"] + Xcode.accountOptions(),
                            timeout: 1800, log: log)
+        // Mac verrouillé : c'est le compte qui manque, pas les droits
+        if !r.ok, !entitlements.isEmpty, !Xcode.screenLocked {
+            log("Apple refuse les droits demandés par l'appli (\(entitlements.keys.sorted().joined(separator: ", "))) : essai sans eux…")
+            return try stubApp(bundleID: bundleID, team: team, device: device, work: work, log: log)
+        }
         guard r.ok else { throw Failure.build(r.tail(15)) }
         guard let app = firstApp(in: derived.appendingPathComponent("Build/Products/Release-iphoneos")) else { throw Failure.noProduct }
         return app
@@ -320,13 +415,17 @@ enum Builder {
 /// Petit projet iOS vide, avec signature automatique, pour faire créer un profil par Xcode.
 enum StubProject {
 
-    static func write(to dir: URL, bundleID: String, team: String) throws {
+    static func write(to dir: URL, bundleID: String, team: String, entitlements: [String: Any] = [:]) throws {
         let fm = FileManager.default
         let proj = dir.appendingPathComponent("Coquille.xcodeproj", isDirectory: true)
         try fm.createDirectory(at: proj, withIntermediateDirectories: true)
         try fm.createDirectory(at: dir.appendingPathComponent("Coquille"), withIntermediateDirectories: true)
         try mainSwift.write(to: dir.appendingPathComponent("Coquille/main.swift"), atomically: true, encoding: .utf8)
-        try pbxproj(bundleID: bundleID, team: team)
+        let file = dir.appendingPathComponent("Coquille.entitlements")
+        if entitlements.isEmpty { try? fm.removeItem(at: file) } else {
+            try PropertyListSerialization.data(fromPropertyList: entitlements, format: .xml, options: 0).write(to: file)
+        }
+        try pbxproj(bundleID: bundleID, team: team, entitlements: !entitlements.isEmpty)
             .write(to: proj.appendingPathComponent("project.pbxproj"), atomically: true, encoding: .utf8)
     }
 
@@ -336,11 +435,11 @@ enum StubProject {
 
     """
 
-    static func pbxproj(bundleID: String, team: String) -> String {
+    static func pbxproj(bundleID: String, team: String, entitlements: Bool = false) -> String {
         // Identifiants d'objets fixes : le projet est réécrit à chaque fois, à l'identique.
         let settings = { (config: String) in """
                     ASSETCATALOG_COMPILER_APPICON_NAME = "";
-                    CODE_SIGN_STYLE = Automatic;
+                    CODE_SIGN_STYLE = Automatic;\(entitlements ? "\n            CODE_SIGN_ENTITLEMENTS = Coquille.entitlements;" : "")
                     CURRENT_PROJECT_VERSION = 1;
                     DEVELOPMENT_TEAM = \(team);
                     GENERATE_INFOPLIST_FILE = YES;

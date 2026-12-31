@@ -20,7 +20,7 @@ l'appli est signée de nouveau pour 7 jours et réinstallée. Les données de l'
 | | |
 |---|---|
 | 🔨 **Projets Xcode** | Ajoute le `.xcodeproj` ou `.xcworkspace` de ton appli, choisis le schéma : c'est Xcode qui compile et renouvelle le profil (`-allowProvisioningUpdates`). |
-| 📦 **Fichiers .ipa** | Re-signe un `.ipa` avec ton compte (un petit projet « coquille » fait créer le profil par Xcode). L'assistant lui donne un identifiant à toi ; extensions retirées. Si l'appli est déjà suivie depuis son projet Xcode, c'est le projet qui est installé : jamais deux fois la même appli. |
+| 📦 **Fichiers .ipa** | Re-signe un `.ipa` avec ton compte (un petit projet « coquille » fait créer le profil par Xcode). L'assistant lui donne un identifiant à toi. Les widgets et autres extensions sont signés et installés avec l'appli, comme les droits qu'un compte gratuit accepte (Santé, Maison). Si Apple refuse un widget (10 identifiants par semaine), l'appli s'installe sans lui. Si l'appli est déjà suivie depuis son projet Xcode, c'est le projet qui est installé : jamais deux fois la même appli. |
 | 🔄 **Suivi GitHub** | Colle le lien GitHub d'une appli (dépôt public) : son dernier `.ipa` est installé, puis chaque nouvelle version arrive toute seule (vérifié toutes les 30 min, ou avec le bouton ↻). |
 | 📶 **Par le Wi-Fi** | Installation avec `devicectl`, sans câble (après un premier jumelage par câble). Option « seulement par le Wi-Fi ». |
 | 🆕 **Mises à jour** | Avec « git pull », chaque nouvelle version du code publiée sur GitHub est installée dans la demi-heure, sans attendre le renouvellement. |

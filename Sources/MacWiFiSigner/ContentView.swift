@@ -492,7 +492,7 @@ struct AppEditor: View {
         if app.kind == .ipa {
             TextField("Identifiant de l'appli", text: Binding(get: { app.bundleIDOverride ?? "" },
                                                               set: { app.bundleIDOverride = $0.isEmpty ? nil : $0 }))
-            Text("Rempli tout seul. Le changer installerait une deuxième copie de l'appli. Les extensions (widgets…) du .ipa sont retirées.")
+            Text("Rempli tout seul. Le changer installerait une deuxième copie de l'appli. Les widgets du .ipa sont signés avec elle.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

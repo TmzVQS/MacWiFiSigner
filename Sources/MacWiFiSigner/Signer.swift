@@ -105,7 +105,7 @@ enum Signer {
             // Une mise à jour peut se faire avec le profil déjà là, s'il existe et reste valable.
             let locked = Xcode.screenLocked
             let known = ready.compactMap { state.record(app: app.id, device: $0.udid) }
-            if locked, outdated.isEmpty || known.count < ready.count || known.contains(where: { $0.expiresAt < Date() }) {
+            if locked, outdated.isEmpty || known.count < ready.count || known.contains(where: { $0.expiresAt < Date() }) || Builder.needsNewProfile(GitHubIPA.current(app)) {
                 let key = "\(app.id)|verrouillé"
                 waiting.insert(key)
                 if !patient || !alreadyWaiting.contains(key) {
@@ -132,6 +132,14 @@ enum Signer {
                 old.discard()
             } catch {
                 old.restore()
+                // Une nouvelle version peut demander un profil de plus (un widget) : il faut le compte Apple, donc un Mac déverrouillé
+                if locked || Xcode.screenLocked {
+                    update { $0.wait(app.id, version: head, until: Date().addingTimeInterval(3600)) }
+                    waiting.insert("\(app.id)|verrouillé")
+                    say("\(app.name) : cette version a besoin du compte Apple, et le Mac est verrouillé. Nouvel essai après le déverrouillage.")
+                    outcome.waiting.append("\(app.name) (Mac verrouillé)")
+                    continue
+                }
                 update { $0.failed(app.id, version: head, build: true) }
                 say("✗ \(app.name) : \(error.localizedDescription)")
                 outcome.failed.append(app.name)

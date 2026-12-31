@@ -16,6 +16,13 @@ struct Profile {
         return String(appIdentifier[appIdentifier.index(after: dot)...])
     }
 
+    /// Le même, avec les dates de [other] s'il finit plus tôt : une appli et son widget expirent ensemble, au premier des deux.
+    func limited(by other: Profile) -> Profile {
+        guard other.expiration < expiration else { return self }
+        return Profile(name: name, teamID: teamID, creation: other.creation, expiration: other.expiration,
+                       appIdentifier: appIdentifier, entitlements: entitlements, devices: devices)
+    }
+
     /// Lit le profil embarqué d'une appli construite.
     static func of(app: URL) -> Profile? {
         read(app.appendingPathComponent("embedded.mobileprovision"))
@@ -60,7 +67,7 @@ struct ProfileCache {
             .map { home.appendingPathComponent($0, isDirectory: true) }
     }
 
-    /// Seulement les profils créés par Xcode, et pour cet identifiant exact.
+    /// Seulement les profils créés par Xcode, pour cet identifiant et ses extensions (« com.a.appli.widget »).
     static func setAside(bundleID: String, folders: [URL] = folders, shelf: URL = Store.folder.appendingPathComponent("profils")) -> ProfileCache {
         var cache = ProfileCache()
         let fm = FileManager.default
@@ -68,7 +75,7 @@ struct ProfileCache {
         for folder in folders {
             for f in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             where f.pathExtension == "mobileprovision" {
-                guard let p = Profile.read(f), p.bundleID == bundleID, p.name.hasPrefix("iOS Team Provisioning Profile") else { continue }
+                guard let p = Profile.read(f), p.bundleID == bundleID || p.bundleID.hasPrefix(bundleID + "."), p.name.hasPrefix("iOS Team Provisioning Profile") else { continue }
                 let to = shelf.appendingPathComponent(f.lastPathComponent)
                 try? fm.removeItem(at: to)
                 if (try? fm.moveItem(at: f, to: to)) != nil { cache.moved.append((f, to)) }

@@ -403,6 +403,12 @@ final class AppModel {
         }
     }
 
+    /// Toutes les applis, même encore valables, sauf celles en pause.
+    func signAll() {
+        let all = Set(config.apps.filter(\.enabled).map(\.id))
+        if !all.isEmpty { run(force: all) }
+    }
+
     var nextExpiryText: String {
         // Une appli en pause ou retirée n'est plus à surveiller
         let followed = Set(config.apps.filter(\.enabled).map(\.id))

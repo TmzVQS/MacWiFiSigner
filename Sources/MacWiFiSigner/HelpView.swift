@@ -28,6 +28,7 @@ struct HelpTab: View {
                 }
                 Topic("Les boutons de la page « Applis »", "cursorarrow.click", .indigo) {
                     Text("**Signer maintenant** : réinstalle l'appli tout de suite, pour 7 jours de plus.")
+                    Text("**\(Image(systemName: "signature")) Tout signer maintenant** : fait la même chose pour toutes les applis, sauf celles en pause. Ça peut prendre plusieurs minutes.")
                     Text("**\(Image(systemName: "arrow.clockwise")) Chercher les mises à jour** : cherche les nouvelles versions de toutes les applis et les installe s'il y en a.")
                     Text("**Modifier** : change le nom, les appareils ou les mises à jour.")
                     Text("**\(Image(systemName: "ellipsis"))** puis « Retirer » : arrête de s'occuper de l'appli. Elle reste sur l'appareil jusqu'à la fin de ses 7 jours.")

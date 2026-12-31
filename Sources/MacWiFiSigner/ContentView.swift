@@ -181,6 +181,9 @@ private struct StatusPanel: View {
                 Button { model.run(force: []) } label: { Label("Chercher les mises à jour", systemImage: "arrow.clockwise") }
                     .glassButton().disabled(model.busy)
                     .help("Chercher une nouvelle version de toutes les applis et l'installer")
+                Button { model.signAll() } label: { Label("Tout signer maintenant", systemImage: "signature") }
+                    .glassButton().disabled(model.busy || !model.config.apps.contains(where: \.enabled))
+                    .help("Réinstaller toutes les applis tout de suite, pour 7 jours de plus (sauf celles en pause)")
             }
             .fixedSize()
         }
